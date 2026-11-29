@@ -32,6 +32,10 @@ beforeEach(async () => {
     retryBackoffMinutes: [1, 2, 4, 8, 15],
     deferredRetryMs: 7_200_000,
     deferredGiveUpAfterMs: 86_400_000,
+    dailyCheckTime: undefined,
+    dailyCheckPauseMs: 0,
+    dailyCheckStatePath: join(root, "daily-check.json"),
+    configWarnings: [],
     documentFolders: new Map([
       ["epub", "/mnt/us/documents/books/"],
       ["mobi", "/mnt/us/documents/books/"],

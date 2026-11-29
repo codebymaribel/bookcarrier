@@ -18,7 +18,9 @@ beforeEach(async () => {
     telegramToken: "1:x", ownerId: OWNER, kindleUser: "r", kindleHost: "h", sshKeyPath: "/k", downloadTimeoutMs: 1000,
     uploadTimeoutMs: 1000, sshConnectTimeoutSec: 1, kindlePort: 2222, remotePath: "/m/", queuePath: join(root, "q.json"),
     followsPath: join(root, "f.json"), spoolDir: join(root, "spool"), giveUpAfterMs: 1800000, retryBackoffMinutes: [1],
-    deferredRetryMs: 7200000, deferredGiveUpAfterMs: 86400000, documentFolders: new Map([["epub", "/m/"]]),
+    deferredRetryMs: 7200000, deferredGiveUpAfterMs: 86400000,
+    dailyCheckTime: undefined, dailyCheckPauseMs: 0, dailyCheckStatePath: join(root, "dc.json"), configWarnings: [],
+    documentFolders: new Map([["epub", "/m/"]]),
   } as ResolvedConfig;
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });

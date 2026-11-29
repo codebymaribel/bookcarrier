@@ -197,6 +197,67 @@ describe("loadConfig", () => {
     ]);
   });
 
+  describe("daily check (feature 6, R2)", () => {
+    it("absent → 12:00, 60000, ~/.bookcarrier/daily-check.json; ~ expanded (R2.1, R2.3, R2.4)", async () => {
+      const config = await loadConfig(await writeConfig(valid));
+      expect(config.dailyCheckTime).toBe("12:00");
+      expect(config.dailyCheckPauseMs).toBe(60_000);
+      expect(config.dailyCheckStatePath).toBe(join(homedir(), ".bookcarrier", "daily-check.json"));
+      expect(config.configWarnings).toEqual([]);
+      const custom = await loadConfig(await writeConfig({ ...valid, dailyCheckStatePath: "~/x.json" }));
+      expect(custom.dailyCheckStatePath).toBe(join(homedir(), "x.json"));
+    });
+
+    it.each(["00:00", "09:05", "23:59"])("accepts dailyCheckTime %j with no warning (R2.1)", (time) => {
+      const config = parseConfig({ ...valid, dailyCheckTime: time });
+      expect(config.dailyCheckTime).toBe(time);
+      expect(config.configWarnings).toEqual([]);
+    });
+
+    it.each(["9:00", "24:00", "09:60", 930, ""])(
+      "invalid dailyCheckTime %j → undefined plus one warning, no ConfigError (R2.2)",
+      (time) => {
+        const config = parseConfig({ ...valid, dailyCheckTime: time });
+        expect(config.dailyCheckTime).toBeUndefined();
+        expect(config.configWarnings).toHaveLength(1);
+        expect(config.configWarnings[0]).toContain("dailyCheckTime");
+        expect(config.configWarnings[0]).toContain(JSON.stringify(time));
+      },
+    );
+
+    it("an invalid time next to another invalid field still throws for the other one only (R2.2, R2.3)", () => {
+      try {
+        parseConfig({ ...valid, dailyCheckTime: "9:00", dailyCheckPauseMs: -1 });
+        expect.unreachable();
+      } catch (err) {
+        expect(err).toBeInstanceOf(ConfigError);
+        const problems = (err as ConfigError).problems;
+        expect(problems).toHaveLength(1);
+        expect(problems[0]).toContain("dailyCheckPauseMs");
+        expect(problems.join()).not.toContain("dailyCheckTime");
+      }
+    });
+
+    it("dailyCheckPauseMs 0 is accepted (R2.3)", () => {
+      expect(parseConfig({ ...valid, dailyCheckPauseMs: 0 }).dailyCheckPauseMs).toBe(0);
+    });
+
+    it.each([-1, 1.5, "60"])("rejects dailyCheckPauseMs = %j, naming the field (R2.3)", (value) => {
+      expect(() => parseConfig({ ...valid, dailyCheckPauseMs: value })).toThrow(/dailyCheckPauseMs/);
+    });
+
+    it.each(["", 3])("rejects dailyCheckStatePath = %j, naming the field (R2.4)", (value) => {
+      expect(() => parseConfig({ ...valid, dailyCheckStatePath: value })).toThrow(/dailyCheckStatePath/);
+    });
+
+    it("has no retry-delay field of its own: deferredRetryMs is reused (R2.6)", () => {
+      expect(Object.keys(parseConfig(valid)).filter((k) => /retry/i.test(k))).toEqual([
+        "retryBackoffMinutes",
+        "deferredRetryMs",
+      ]);
+    });
+  });
+
   it("throws ConfigError if the file does not exist", async () => {
     const problems = await problemsOf(loadConfig(join(dir, "does-not-exist.json")));
     expect(problems[0]).toMatch(/could not read .*\(ENOENT\)/);
