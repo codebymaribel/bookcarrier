@@ -2,7 +2,7 @@
 
 See the [project principles](../_principles.md) and the specs of features [2](../02-retry-queue/requirements.md) (retry queue and AO3 rate-limit deferral) and [5](../05-follow/requirements.md) (follow). The findings behind each decision are in [research.md](./research.md).
 
-> **Status: requirements approved by the owner on 2026-11-28; next: design.**
+> **Status: approved by the owner on 2026-11-28.**
 >
 > _Changed 2026-11-28 (after the first approval, from the owner's answers to the design questions, `odd/tasks/06-daily-check.md` L7, L8): the check time is **UTC**, not the Mac's local time, so the daylight-saving requirement is gone (R2.1, R2.5, R3.1, R3.3, criteria 1–5); a fic the retry queue gave up on is not enqueued again for the same chapter count (new R6.8, criterion 25); a 403/5xx on the update download is explicit (new R6.9, criterion 26); R6.5, R3.5 and R9.2 are reworded. Each changed requirement carries its own note._
 >

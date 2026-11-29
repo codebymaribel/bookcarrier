@@ -2,7 +2,7 @@
 
 Implements [requirements.md](./requirements.md); findings in [research.md](./research.md).
 
-> **Status: draft complete, pending the owner's review.**
+> **Status: approved by the owner on 2026-11-28.**
 >
 > _Changed 2026-11-28 (after the owner's answers to the first draft's questions, `odd/tasks/06-daily-check.md` L7, L8): the check time is **UTC**, so the DST handling, the bisect and the time-zone tests are gone and the due rule is plain arithmetic; the retry queue's give-up on an update download is remembered per chapter count (`gaveUp` in `daily-check.json`, new hooks in the pipeline); the 403/5xx update download is explicit; the open questions are resolved (none remain)._
 >

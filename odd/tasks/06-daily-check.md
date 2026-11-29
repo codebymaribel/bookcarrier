@@ -11,8 +11,9 @@ Those spec files are the verbatim source of every requirement; the S# below poin
 
 - [x] T1 research.md + requirements.md draft — S1 — worker
 - [x] T2 owner review of requirements — S1 — owner
-- [ ] T3 design.md — S1
-- [ ] T4 tasks.md (implementation tasks, each with its test) — S1
+- [x] T3 design.md — S1
+- [x] T4 tasks.md (implementation tasks, each with its test) — S1
+- [ ] I1–I17 implementation: docs/specs/06-daily-check/tasks.md T1–T17
 
 ## Log
 
@@ -29,3 +30,4 @@ Those spec files are the verbatim source of every requirement; the S# below poin
 - L11 (user clarifications): R2.2 what does not start is "the request to fanficfare"; R7.1 for a Completed fic with no new chapters: "unfollow it and notify the user that its complete"; R5.8 message: "Yes, the normal delivery message".
 - L12 (user): "can we discuss the R6.4 i want to be clear what the system is going to do from F1 to this feature before marking the requirements as done."
 - L13 (user answers): a fic skipped by R6.4 → "Next daily check" (it counts as done for that day's check: not kept in the remaining list nor retried every 2 h; the queue delivery already updates its stored count); a manual link the queue gave up on → "Yes, treat it normally" (no R6.8 record for manual-link give-ups; the next check checks it and, if chapters grew, enqueues an update).
+- L14 (user): "ok" → requirements and design approved; tasks.md written.
