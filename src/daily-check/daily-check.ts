@@ -9,12 +9,15 @@ import type { FollowedFic, Follows } from "../follows/index.js";
 import type { Logger } from "../shared/index.js";
 import { messages } from "./messages.js";
 import { isDue, nextScheduledAfter, type TimeOfDay } from "./schedule.js";
-import type { DailyCheckState, DailyCheckStore } from "./state.js";
+import { type DailyCheckState, type DailyCheckStore, emptyDailyCheckState } from "./state.js";
 
 /** The longest the wake-up timer sleeps: a missed check starts at most this long after the Mac wakes (R3.5). */
 export const WAKE_CAP_MS = 15 * 60_000;
 /** `setTimeout` takes a signed 32-bit delay. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** A `lastCheckAt` this far ahead of the clock is tolerated as skew; more is corrupt state. */
+export const FUTURE_SKEW_MS = 60 * 60_000;
 
 export type DailyCheckDeps = {
   follows: Pick<Follows, "list" | "unfollow">;
@@ -358,6 +361,12 @@ export function createDailyCheck(deps: DailyCheckDeps): DailyCheck {
   return {
     start() {
       if (stopped) return;
+      const last = state.lastCheckAt;
+      if (last !== undefined && last > now() + FUTURE_SKEW_MS) {
+        // A far-future value would silence the check until then: treat it as no state at all.
+        logger.warn("daily check: lastCheckAt is in the future, ignoring the state", { lastCheckAt: last });
+        state = emptyDailyCheckState();
+      }
       evaluate();
     },
     stop() {

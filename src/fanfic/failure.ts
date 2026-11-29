@@ -118,3 +118,11 @@ const STORY_GONE_PATTERNS: readonly RegExp[] = [
 export function isStoryGone(text: string): boolean {
   return STORY_GONE_PATTERNS.some((re) => re.test(text));
 }
+
+/**
+ * The strict deleted-work signal: FanFicFare's `StoryDoesNotExist` only. Bare HTTP statuses such as
+ * `(404)` are deliberately not accepted, so a live work is never reported gone (R8.1, R8.2).
+ */
+export function isStoryDoesNotExist(text: string): boolean {
+  return /StoryDoesNotExist/i.test(text) || /story does not exist/i.test(text);
+}

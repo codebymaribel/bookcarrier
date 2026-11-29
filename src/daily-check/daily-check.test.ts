@@ -157,6 +157,32 @@ describe("schedule (R3.2, R3.3, R3.7, criterion 1)", () => {
   });
 });
 
+describe("far-future lastCheckAt (verifier A1)", () => {
+  it.each([1e15, at(12) + 2 * DAY_MS])("lastCheckAt %i is corrupt: WARN naming it, checks as if no state", async (bad) => {
+    vi.setSystemTime(at(13));
+    const h = setup({ fics: [fic(1)], initial: state({ lastCheckAt: bad, gaveUp: { "9": 3 } }) });
+    const dc = h.create();
+    dc.start();
+    await advance(0);
+    expect(h.logger.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ lastCheckAt: bad }));
+    expect(h.calls()).toEqual(["1"]);
+    expect(h.mem.writes.at(-1)?.lastCheckAt).toBe(at(13));
+    expect(h.mem.writes.at(-1)?.gaveUp).toEqual({});
+    dc.stop();
+  });
+
+  it("a small skew (lastCheckAt a few minutes ahead) is accepted: no warning, state kept", async () => {
+    vi.setSystemTime(at(13));
+    const h = setup({ fics: [fic(1)], initial: state({ lastCheckAt: at(13) + 5 * MIN }) });
+    const dc = h.create();
+    dc.start();
+    await advance(0);
+    expect(h.logger.warn).not.toHaveBeenCalled();
+    expect(h.calls()).toEqual([]);
+    dc.stop();
+  });
+});
+
 describe("one capped timer (R3.5, R9.2)", () => {
   it("arms exactly one timer, with delay min(next event − now, 15 min)", async () => {
     const h = setup({ fics: [fic(1)], initial: state({ lastCheckAt: at(12) - DAY_MS }) });

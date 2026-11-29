@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { appendTail, summarizeStderr } from "../shared/index.js";
 import { DownloadLaunchError, FANFICFARE_BIN } from "./downloader.js";
 import { type FicMeta, parseFicMeta } from "./fic-meta.js";
-import { type Ao3FailureKind, classifyAo3Failure, isStoryGone } from "./failure.js";
+import { type Ao3FailureKind, classifyAo3Failure, isStoryDoesNotExist } from "./failure.js";
 
 /** Outcome of a meta-only run (design "meta-check.ts"). */
 export type MetaResult =
@@ -39,7 +40,9 @@ function interpret(stdout: string, opts: MetaCheckOptions, url: string): MetaRes
       ? { kind: "unusable", reason: "invalid or missing numChapters" }
       : { kind: "meta", meta };
   }
-  if (isStoryGone(stdout)) return { kind: "gone" };
+  // Gone only when stdout holds no JSON-looking text at all: a `{` that failed to parse (trailing
+  // output, noise) is ambiguous and must never turn a live work into `gone` (R8.1, R8.2).
+  if (!stdout.includes("{") && isStoryDoesNotExist(stdout)) return { kind: "gone" };
   const line = firstLine(stdout);
   return { kind: "unusable", reason: line === "" ? "empty output" : line };
 }
@@ -57,6 +60,7 @@ export function fetchFicMeta(url: string, outDir: string, opts: MetaCheckOptions
 
     let settled = false;
     let stdout = "";
+    const decoder = new StringDecoder("utf8");
     let stdoutBytes = 0;
     let tooBig = false;
     let stderrTail = "";
@@ -68,7 +72,7 @@ export function fetchFicMeta(url: string, outDir: string, opts: MetaCheckOptions
         stdout = "";
         return;
       }
-      stdout += chunk.toString();
+      stdout += typeof chunk === "string" ? chunk : decoder.write(chunk);
     });
     child.stderr.on("data", (chunk: Buffer | string) => {
       stderrTail = appendTail(stderrTail, chunk);
@@ -97,7 +101,7 @@ export function fetchFicMeta(url: string, outDir: string, opts: MetaCheckOptions
     child.on("close", (code, signal) => {
       if (settled) return;
       if (code !== 0) {
-        if (isStoryGone(stderrTail)) return finish(() => resolve({ kind: "gone" }));
+        if (isStoryDoesNotExist(stderrTail)) return finish(() => resolve({ kind: "gone" }));
         const how = code === null ? `was killed by ${signal ?? "a signal"}` : `exited with code ${code}`;
         const summary = summarizeStderr(stderrTail);
         const detail = `${FANFICFARE_BIN} ${how}${summary === "" ? "" : `: ${summary}`}`;
@@ -105,6 +109,7 @@ export function fetchFicMeta(url: string, outDir: string, opts: MetaCheckOptions
           resolve({ kind: "failed", failure: classifyAo3Failure(`${stderrTail}\n${detail}`), detail }),
         );
       }
+      stdout += decoder.end();
       if (tooBig) {
         return finish(() => resolve({ kind: "unusable", reason: "stdout above 1 MiB" }));
       }

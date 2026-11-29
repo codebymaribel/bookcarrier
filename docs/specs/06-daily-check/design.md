@@ -111,7 +111,7 @@ Manual delivery (a delivery not started by the check, including its queue retry)
 | --- | --- |
 | `schedule.ts` (pure time rules), `state.ts` (state file), `daily-check.ts` (scheduler + loop), `messages.ts`, `index.ts` | `src/daily-check/` (new context) |
 | `meta-check.ts` (`fetchFicMeta`, the meta-only runner) | `src/fanfic/` |
-| `classifyAo3Failure`, `ao3FailureOf`, `isStoryGone` | `src/fanfic/failure.ts` |
+| `classifyAo3Failure`, `ao3FailureOf`, `isStoryGone`, `isStoryDoesNotExist` | `src/fanfic/failure.ts` |
 | `checkMeta`, `deliverUpdate` (new `Pipeline` methods), `deliveredNewChapters` | `src/fanfic/pipeline.ts`, `src/fanfic/messages.ts` |
 | `list()` on `Follows`; `remoteFile` kept on followed fics | `src/follows/follows.ts` |
 | `FicMeta.remoteFile`, set when the metadata is read next to the EPUB | `src/fanfic/{fic-meta,downloader}.ts` |
@@ -147,9 +147,9 @@ export function fetchFicMeta(url: string, outDir: string, opts: MetaCheckOptions
 | Timeout (killed) | `failed`, `network` |
 | Exit 0, stdout holds a JSON object (parsed from the first `{`, tolerating leading noise) and `parseFicMeta` accepts it | `meta` |
 | Exit 0, JSON but `numChapters` unusable | `unusable("invalid or missing numChapters")` |
-| Exit 0, no JSON, stdout matches `isStoryGone` | `gone` |
+| Exit 0, stdout has no `{` at all and matches `isStoryDoesNotExist` | `gone` (_Changed 2026-11-28: was `isStoryGone` on any stdout without parseable JSON, because review finding R3-false-gone-on-unparseable-json showed a live work's JSON body could match_) |
 | Exit 0, no JSON, anything else (login, adult check, empty) | `unusable(first line of stdout)`: **never `gone`** (R8.2) |
-| Exit ≠ 0, stderr matches `isStoryGone` (defensive: research says 404/410 exit 0) | `gone` |
+| Exit ≠ 0, stderr matches `isStoryDoesNotExist` (defensive) | `gone` (_Changed 2026-11-28: a bare `(404)`/`(410)` no longer counts, because review finding R4-stderr-gone-nonzero; a real 404 on exit ≠ 0 is `failed/http-error`_) |
 | Exit ≠ 0 otherwise | `failed` with `classifyAo3Failure(stderr + message)` |
 
 - Rejects with `DownloadLaunchError` when the binary cannot be launched (same class as the downloader). A thrown error never becomes `gone`.
@@ -163,6 +163,7 @@ export type Ao3FailureKind = "rate-limited" | "network" | "http-error" | "other"
 export function classifyAo3Failure(text: string): Ao3FailureKind;
 export function ao3FailureOf(err: unknown): Ao3FailureKind;   // DownloadFailedError: timeout → network; exit-code → classifyAo3Failure; anything else → other
 export function isStoryGone(text: string): boolean;           // StoryDoesNotExist, "story does not exist", (404), (410), HTTP Error 404/410
+export function isStoryDoesNotExist(text: string): boolean;   // strict: only StoryDoesNotExist / "story does not exist"; used by meta-check for `gone`
 ```
 
 `classifyAo3Failure` checks, in order: **rate-limited** (the existing `RATE_LIMIT_PATTERNS`); **http-error** (`HTTPErrorFFF` / `HTTP Error in FFF … (status)` with a status other than 429, and the permission page "you don't have permission"); **network** (`requests.exceptions.(ConnectionError|Timeout|ConnectTimeout|ReadTimeout|SSLError|ProxyError|ChunkedEncodingError)`, `urllib3.exceptions`, "Max retries exceeded", "Name or service not known", "nodename nor servname", "Temporary failure in name resolution", "Network is unreachable", "Connection reset", "RemoteDisconnected"); otherwise **other**. Only `rate-limited` and `network` stop a check.

@@ -111,12 +111,37 @@ describe("fetchFicMeta — gone and unusable (R8.1, R8.2, criteria 13, 24)", () 
     expect((await finish(stdout)).kind).toBe("unusable");
   });
 
+  it("R3-false-gone-on-unparseable-json: JSON with a deleted-work title followed by trailing output is never gone", async () => {
+    const out = `${json({ title: "Story does not exist: (x)", summary: "see (404)", numChapters: "2" })}\nsome trailing note\n`;
+    expect((await finish(out)).kind).toBe("unusable");
+  });
+
+  it("R3-false-gone-on-unparseable-json: earlier noise with a { and a deleted-work phrase is never gone", async () => {
+    const out = `warn {x}\nStory does not exist: (${URL_})\n`;
+    expect((await finish(out)).kind).toBe("unusable");
+  });
+
   it("stdout above 1 MiB → unusable", async () => {
     const promise = run();
     child.stdout.write("x".repeat(1024 * 1024 + 1));
     await new Promise((r) => setImmediate(r));
     child.emit("close", 0, null);
     expect((await promise).kind).toBe("unusable");
+  });
+});
+
+describe("fetchFicMeta — encoding", () => {
+  it("R3-utf8-chunk-split: a multi-byte character split across two chunks survives", async () => {
+    const bytes = Buffer.from(json({ title: "Café ☕ 猫", author: "Zoë", numChapters: "2" }), "utf8");
+    const cut = bytes.indexOf(Buffer.from("é")) + 1; // inside the 2-byte é
+    const promise = run();
+    child.stdout.write(bytes.subarray(0, cut));
+    await new Promise((r) => setImmediate(r));
+    child.stdout.write(bytes.subarray(cut));
+    await new Promise((r) => setImmediate(r));
+    child.emit("close", 0, null);
+    const result = await promise;
+    expect(result.kind === "meta" && [result.meta.title, result.meta.author]).toEqual(["Café ☕ 猫", "Zoë"]);
   });
 });
 
@@ -135,6 +160,15 @@ describe("fetchFicMeta — failures (R9.1, R5.9, criteria 14, 23)", () => {
 
   it("exit 1 with a deleted-work text on stderr → gone (defensive)", async () => {
     expect(await finish("", "StoryDoesNotExist: x", 1)).toEqual({ kind: "gone" });
+  });
+
+  it("R4-stderr-gone-nonzero: a bare (404) in stderr on a non-zero exit is failed, never gone", async () => {
+    const result = await finish("", "HTTPErrorFFF: HTTP Error in FFF 'Not Found'(404)", 1);
+    expect(result).toMatchObject({ kind: "failed", failure: "http-error" });
+  });
+
+  it("R4-stderr-gone-nonzero: a (410) in an unrelated stderr is failed, never gone", async () => {
+    expect((await finish("", "Traceback\nValueError: bad value (410)", 1)).kind).toBe("failed");
   });
 
   it("a timeout kills the process and is failed/network", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DownloadFailedError, DownloadLaunchError } from "./downloader.js";
-import { ao3FailureOf, classifyAo3Failure, classifyFailure, isRateLimited, isStoryGone } from "./failure.js";
+import { ao3FailureOf, classifyAo3Failure, classifyFailure, isRateLimited, isStoryDoesNotExist, isStoryGone } from "./failure.js";
 import { UploadConfigError, UploadFailedError } from "../kindle/index.js";
 
 const fff = (stderr: string) =>
@@ -196,5 +196,22 @@ describe("isStoryGone (R8.1, R8.2)", () => {
     "",
   ])("false: %s", (text) => {
     expect(isStoryGone(text)).toBe(false);
+  });
+});
+
+describe("isStoryDoesNotExist (strict gone signal, R8.1, R8.2)", () => {
+  it.each(["StoryDoesNotExist", "Story does not exist: (https://archiveofourown.org/works/1)"])("true: %s", (text) => {
+    expect(isStoryDoesNotExist(text)).toBe(true);
+  });
+
+  it.each([
+    "HTTP Error in FFF 'Not Found'(404)",
+    "HTTP Error in FFF 'Gone'(410)",
+    "HTTP Error 404: Not Found",
+    "ValueError: bad value (404)",
+    "Login Failed on non-interactive process",
+    "",
+  ])("false: %s", (text) => {
+    expect(isStoryDoesNotExist(text)).toBe(false);
   });
 });
