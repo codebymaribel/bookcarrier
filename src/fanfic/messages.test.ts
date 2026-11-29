@@ -38,3 +38,23 @@ describe("delivery texts of followed fics (feature 5, R6.2, R6.4, R8.1)", () => 
     }
   });
 });
+
+describe("deliveredNewChapters (feature 6, R6.6, R11.2)", () => {
+  it("uses the singular for one chapter", () => {
+    expect(messages.deliveredNewChapters("T", 1)).toBe("I sent you a new chapter of “T”!!");
+  });
+
+  it("uses the plural for more than one chapter", () => {
+    expect(messages.deliveredNewChapters("T", 2)).toBe("I sent you 2 new chapters of “T”!!");
+    expect(messages.deliveredNewChapters("T", 14)).toBe("I sent you 14 new chapters of “T”!!");
+  });
+
+  it("keeps a title with _ * [ literally, as plain text", () => {
+    const title = "A_B *C* [D](x)";
+    for (const n of [1, 3]) {
+      const text = messages.deliveredNewChapters(title, n);
+      expect(text).toContain(`“${title}”`);
+      expect(text).not.toContain("\\");
+    }
+  });
+});

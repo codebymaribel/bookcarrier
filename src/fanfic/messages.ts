@@ -25,6 +25,9 @@ export const messages = {
   /** Feature 5, R6.4: a followed fic delivered again that is complete now. */
   deliveredCompletedUnfollowed: (title: string) =>
     `Delivered “${title}” to your Kindle. It's complete now, so I'm no longer following it.`,
+  /** Feature 6, R6.6: a followed fic delivered by the daily check with `n` new chapters. */
+  deliveredNewChapters: (title: string, n: number) =>
+    n === 1 ? `I sent you a new chapter of “${title}”!!` : `I sent you ${n} new chapters of “${title}”!!`,
   /** R3.3, R3.4 */
   downloadFailed: (detail: string) => `I couldn't download that fic: ${detail}`,
   /** R3.5 */

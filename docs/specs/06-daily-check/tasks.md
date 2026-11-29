@@ -52,33 +52,33 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: `nextScheduledAfter` before the time → today's instant, after it → tomorrow's, across the UTC midnight (R3.5).
   - Test: the results are identical with `process.env.TZ` set to `America/New_York` and `America/Argentina/Buenos_Aires`, and across 2026-03-08 and 2026-11-01 (R3.1, criterion 1 last clause).
 
-- [ ] **T5 — `src/fanfic/{fic-meta,downloader}.ts`: `FicMeta.remoteFile`** (tests in `fic-meta.test.ts` and `downloader.test.ts`). **Shared code.**
+- [x] **T5 — `src/fanfic/{fic-meta,downloader}.ts`: `FicMeta.remoteFile`** (tests in `fic-meta.test.ts` and `downloader.test.ts`). **Shared code.**
   - `FicMeta.remoteFile?: string`, set by the downloader's `readMeta` to `basename(result.filePath)`; `parseFicMeta` is untouched.
   - Test: the downloader's `meta.remoteFile` equals the EPUB's file name, including a title whose accents FanFicFare turned into `_` (R5.8, design "which file is the previous one").
   - Test: with no readable metadata, `meta` is still `undefined` with its warning (feature 5 behavior).
   - Test: **every existing test in `src/fanfic/fic-meta.test.ts` and `src/fanfic/downloader.test.ts` passes unchanged.**
 
-- [ ] **T6 — `src/follows/follows.ts`: `list()` and `remoteFile`** (test `src/follows/follows.test.ts`). **Shared code.**
+- [x] **T6 — `src/follows/follows.ts`: `list()` and `remoteFile`** (test `src/follows/follows.test.ts`). **Shared code.**
   - `Follows.list()` returns the followed fics in file order; `parseMeta` accepts an optional `remoteFile` (a non-empty string without `/`, otherwise dropped); `onDelivered` stores `meta.remoteFile` (`?? existing.remoteFile`) on `updated`; `recent` entries carry it so `follow()` keeps it.
   - Test: `list()` returns the followed fics in order, as a snapshot (mutating it changes nothing) (R5.1).
   - Test: `onDelivered` with a lower `meta.chapters` on a followed in-progress fic stores the lower count and returns `updated` (R5.8, R6.2).
   - Test: a delivery with `remoteFile` stores it; a later delivery without one keeps the old; `follow()` from `recent` keeps it; a follows file written before this feature (no `remoteFile`) loads with no corrupt backup (R5.8).
   - Test: **every existing test in `src/follows/follows.test.ts` passes unchanged** (every `onDelivered` row, the 10-entry limit, serialization).
 
-- [ ] **T7 — `src/retry-queue/`: `updateFrom`, `updateTo`, `replaces`, and `remoteFile` in `meta`** (tests in `queue.test.ts` and `state.test.ts`). **Shared code.**
+- [x] **T7 — `src/retry-queue/`: `updateFrom`, `updateTo`, `replaces`, and `remoteFile` in `meta`** (tests in `queue.test.ts` and `state.test.ts`). **Shared code.**
   - Optional fields on `QueueItem` and `EnqueueInput`; `enqueue` copies them, `promoteToUpload` keeps them; `state.ts` validates them (positive safe integers; `replaces` a non-empty string without `/`), dropping an invalid value and keeping the item; `isFicMeta` accepts `remoteFile`.
   - Test: an item with `updateFrom`, `updateTo` and `replaces` survives a write and a read; survives `promoteToUpload` (R6.7, R6.8, R5.8).
   - Test: a queue file written before the feature loads with the fields undefined and no corrupt backup; an invalid value is dropped and the item kept; a `meta` with `remoteFile` round-trips.
   - Test: the three fields coexist with `deferred` and `meta` (feature 5 T6 cases) intact.
   - Test: **every existing test in `src/retry-queue/queue.test.ts`, `state.test.ts`, `scheduler.test.ts` and `spool.test.ts` passes unchanged.**
 
-- [ ] **T8 — `src/kindle/ssh.ts`: `removeFromKindle`** (test `src/kindle/ssh.test.ts`). **Shared code** (addition; exported through `src/kindle/index.ts`). `spawn` mocked, as the `existsOnKindle` tests.
+- [x] **T8 — `src/kindle/ssh.ts`: `removeFromKindle`** (test `src/kindle/ssh.test.ts`). **Shared code** (addition; exported through `src/kindle/index.ts`). `spawn` mocked, as the `existsOnKindle` tests.
   - Test: runs `ssh -p <port> <common args> user@host rm -f -- '<path>'`, the remote command as **one** argument, no local shell (R5.8; feature 3 quoting rules).
   - Test: a file name with `'`, `$`, spaces and a newline is quoted byte for byte; no `-r` and no unquoted glob ever appears.
   - Test: exit 0 resolves; exit 1, exit 255, a signal and a timeout reject with `UploadFailedError`; an unusable key or a missing `ssh` binary rejects with `UploadConfigError` and launches nothing.
   - Test: **every existing test in `src/kindle/ssh.test.ts`, `uploader.test.ts` and `shell-quote.test.ts` passes unchanged.**
 
-- [ ] **T9 — `src/daily-check/state.ts` and messages** (tests `src/daily-check/state.test.ts`, `src/daily-check/messages.test.ts`, and `src/fanfic/messages.test.ts`). **Shared code** only for `src/fanfic/messages.ts` (one new text).
+- [x] **T9 — `src/daily-check/state.ts` and messages** (tests `src/daily-check/state.test.ts`, `src/daily-check/messages.test.ts`, and `src/fanfic/messages.test.ts`). **Shared code** only for `src/fanfic/messages.ts` (one new text).
   - `DailyCheckState`, `emptyDailyCheckState`, `parseDailyCheckState`, `DailyCheckStore` (via `createJsonFileStore`); `src/daily-check/messages.ts` (`completeUnfollowed`, `noLongerOnAo3`); `deliveredNewChapters` in `src/fanfic/messages.ts`; `src/daily-check/index.ts` exports.
   - Test: parse round trip with and without `gaveUp`; wrong version, bad `remaining`, bad `retryAt`, bad `gaveUp` (non-digit key, zero, fraction) → `undefined` (R4.1, R4.2).
   - Test: with a store in a temp directory: a missing file → empty state; a corrupt file is moved to `<path>.corrupt-<ts>` and the state is empty (R4.2, R4.3, criterion 20).
