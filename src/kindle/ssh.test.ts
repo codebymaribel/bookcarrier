@@ -8,6 +8,7 @@ import {
   assertKeyUsable,
   commonSshArgs,
   existsOnKindle,
+  removeFromKindle,
   type SshTarget,
   UploadConfigError,
   UploadFailedError,
@@ -265,5 +266,105 @@ describe("existsOnKindle — own timeout (R4.7)", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(child.kill).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("removeFromKindle (feature 6, R5.8)", () => {
+  const HOSTILE = "/mnt/us/documents/books/it's $(reboot) a\nb *.epub";
+
+  it("exact arguments: -p port, common options, user@host and ONE `rm -f -- '<path>'` argument", async () => {
+    const promise = removeFromKindle("/mnt/us/documents/books/a.epub", target());
+    await spawned();
+    const [bin, args, options] = spawnMock.mock.calls[0] ?? [];
+    expect(bin).toBe("ssh");
+    expect(args).toEqual([
+      "-p",
+      "2222",
+      "-o",
+      "ConnectTimeout=10",
+      "-o",
+      "BatchMode=yes",
+      "-i",
+      keyPath,
+      "root@192.168.1.50",
+      "rm -f -- '/mnt/us/documents/books/a.epub'",
+    ]);
+    expect(options).toEqual({ stdio: ["ignore", "ignore", "pipe"] });
+    child.emit("close", 0, null);
+    await expect(promise).resolves.toBeUndefined();
+  });
+
+  it("a hostile file name (' $ space newline glob) reaches rm byte for byte; no -r, no bare glob", async () => {
+    const promise = removeFromKindle(HOSTILE, target());
+    await spawned();
+    const args: string[] = spawnMock.mock.calls[0]?.[1];
+    const command = args.at(-1);
+    expect(command).toBe("rm -f -- '/mnt/us/documents/books/it'\\''s $(reboot) a\nb *.epub'");
+    expect(command).not.toMatch(/ -[a-zA-Z]*r/);
+    expect(args.filter((a) => a.startsWith("rm "))).toHaveLength(1);
+    expect(args).not.toContain("-P");
+    child.emit("close", 0, null);
+    await promise;
+  });
+
+  it("the plain it's $(reboot).epub name is quoted literally", async () => {
+    const promise = removeFromKindle("/d/it's $(reboot).epub", target());
+    await spawned();
+    expect(spawnMock.mock.calls[0]?.[1].at(-1)).toBe("rm -f -- '/d/it'\\''s $(reboot).epub'");
+    child.emit("close", 0, null);
+    await promise;
+  });
+
+  it.each([1, 255, 2])("exit %i → UploadFailedError('exit-code')", async (code) => {
+    const promise = removeFromKindle(REMOTE, target());
+    await spawned();
+    child.emit("close", code, null);
+    const err = await rejection(promise);
+    expect(err).toBeInstanceOf(UploadFailedError);
+    expect(err).toMatchObject({ reason: "exit-code" });
+    expect(String(err)).toContain(String(code));
+  });
+
+  it("killed by a signal → UploadFailedError naming the signal", async () => {
+    const promise = removeFromKindle(REMOTE, target());
+    await spawned();
+    child.emit("close", null, "SIGTERM");
+    const err = await rejection(promise);
+    expect(err).toBeInstanceOf(UploadFailedError);
+    expect(String(err)).toContain("SIGTERM");
+  });
+
+  it("timeout → UploadFailedError('timeout') and the child is killed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const promise = removeFromKindle(REMOTE, target({ timeoutMs: 5_000 }));
+    const assertion = expect(rejection(promise)).resolves.toMatchObject({ reason: "timeout" });
+    await spawned();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await assertion;
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("'error' event → UploadConfigError('binary-not-found') naming ssh", async () => {
+    const promise = removeFromKindle(REMOTE, target());
+    await spawned();
+    child.emit("error", Object.assign(new Error("spawn ssh ENOENT"), { code: "ENOENT" }));
+    const err = await rejection(promise);
+    expect(err).toBeInstanceOf(UploadConfigError);
+    expect(err).toMatchObject({ problem: "binary-not-found" });
+    expect(String(err)).toContain('"ssh"');
+  });
+
+  it("unusable key → UploadConfigError and spawn is NOT called", async () => {
+    await chmod(keyPath, 0o644);
+    const err = await rejection(removeFromKindle(REMOTE, target()));
+    expect(err).toBeInstanceOf(UploadConfigError);
+    expect(err).toMatchObject({ problem: "key-permissions-open" });
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("missing key → UploadConfigError('key-missing'), spawn NOT called", async () => {
+    const err = await rejection(removeFromKindle(REMOTE, target({ sshKeyPath: join(dir, "nope") })));
+    expect(err).toMatchObject({ problem: "key-missing" });
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 });

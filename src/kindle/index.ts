@@ -3,5 +3,12 @@
  * Code outside `src/kindle/` imports only from here.
  */
 export { messages } from "./messages.js";
-export { existsOnKindle, SSH_BIN, type SshTarget, UploadConfigError, UploadFailedError } from "./ssh.js";
+export {
+  existsOnKindle,
+  removeFromKindle,
+  SSH_BIN,
+  type SshTarget,
+  UploadConfigError,
+  UploadFailedError,
+} from "./ssh.js";
 export { SCP_BIN, type UploadOptions, uploadToKindle } from "./uploader.js";
