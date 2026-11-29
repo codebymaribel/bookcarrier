@@ -1,12 +1,19 @@
+import { basename } from "node:path";
 import type { Logger, ResolvedConfig } from "../shared/index.js";
 import { failureMessage, messages } from "./messages.js";
 import type { Queue, QueueItem, Spool } from "../retry-queue/index.js";
-import { UploadFailedError, type UploadOptions, type uploadToKindle } from "../kindle/index.js";
+import {
+  removeFromKindle as defaultRemoveFromKindle,
+  UploadFailedError,
+  type UploadOptions,
+  type uploadToKindle,
+} from "../kindle/index.js";
 import type { Follows } from "../follows/index.js";
 import { extractWorkLink } from "./ao3-link.js";
 import { DownloadFailedError, type DownloadResult, type downloadEpub } from "./downloader.js";
+import { fetchFicMeta as defaultFetchFicMeta, type MetaResult } from "./meta-check.js";
 import type { FicMeta } from "./fic-meta.js";
-import { classifyFailure, isRateLimited } from "./failure.js";
+import { ao3FailureOf, classifyFailure, isRateLimited } from "./failure.js";
 
 /** The slice of the config the pipeline needs (the tests do not build a full config). */
 export type RequestConfig = Pick<
@@ -30,13 +37,27 @@ export type PipelineDeps = {
   download: typeof downloadEpub;
   upload: typeof uploadToKindle;
   spool: Pick<Spool, "prepare" | "discard">;
-  queue: Pick<Queue, "enqueue" | "promoteToUpload" | "recordFailure" | "remove" | "cooldownUntil">;
+  queue: Pick<
+    Queue,
+    "enqueue" | "promoteToUpload" | "recordFailure" | "remove" | "cooldownUntil" | "items"
+  >;
   newId: () => string;
   logger: Logger;
   /** Clock for the cooldown message; defaults to `Date.now`. */
   now?: () => number;
   /** Feature 5: decides, after each delivery, whether to offer Follow (R3.1, R6). */
   follows: Pick<Follows, "onDelivered">;
+  /** Feature 6: the metadata-only FanFicFare run of the daily check. Defaults to the real runner. */
+  fetchMeta?: typeof defaultFetchFicMeta;
+  /** Feature 6, R5.8: deletes the replaced file from the Kindle. Defaults to the real `ssh … rm -f`. */
+  removeFromKindle?: typeof defaultRemoveFromKindle;
+  /** Feature 6: observers of what the check cares about (R6.8); a hook that throws is logged. */
+  updates?: {
+    /** The queue removed an item started by the check without delivering it. */
+    gaveUp(event: { workId: string; chapters: number }): void;
+    /** A fic was delivered by something other than the check (a manual link, or that link's queue retry). */
+    deliveredManually(workId: string): void;
+  };
 };
 
 /**
@@ -48,11 +69,53 @@ export type DeliveryAction = { action: "follow" | "unfollow"; workId: string } |
 /** Sends one text to the owner, optionally with a delivery action; failures are the caller's to swallow. */
 export type Send = (text: string, action?: DeliveryAction) => Promise<unknown>;
 
+/** A fic as the daily check names it: `url` is canonical, as stored by the follow. */
+export type FicRef = { workId: string; url: string };
+
+/** Result of {@link Pipeline.checkMeta}: a meta-only run's outcome, or why none was made. */
+export type MetaCheck =
+  | MetaResult
+  | { kind: "in-queue" }
+  | { kind: "cooling-down"; until: number };
+
+/** A daily-check update of a followed fic (feature 6). */
+export type UpdateRequest = FicRef & {
+  /** The stored chapter count when the check enqueued this. */
+  fromChapters: number;
+  /** The AO3 count the check read. */
+  toChapters: number;
+  /** R5.8: file name of the previously delivered file, deleted after the new one is uploaded. */
+  replaces?: string;
+};
+
+/** Result of {@link Pipeline.deliverUpdate}. */
+export type UpdateDelivery =
+  | { kind: "delivered" }
+  /** Enqueued; `ao3Unreachable` is true when the download failed with a rate limit or network error. */
+  | { kind: "queued"; ao3Unreachable: boolean }
+  /** Permanent failure on the first attempt: nothing enqueued, the owner was told once. */
+  | { kind: "failed"; detail: string }
+  | { kind: "in-queue" }
+  | { kind: "cooling-down"; until: number };
+
 export type Pipeline = {
   /** Handles one message from the owner, end to end. Never throws. */
   handle(text: string, reply: Send): Promise<void>;
   /** Retries the due queue items, one after the other. Never throws for a single item's failure. */
   processDue(due: readonly QueueItem[], notify: Send): Promise<void>;
+  /**
+   * Feature 6: one metadata-only run for a followed fic, inside the same chain as every delivery.
+   * Makes no request when the fic has a queue item (R6.4) or AO3 is cooling down (R5.7). Rethrows a
+   * `DownloadLaunchError`.
+   */
+  checkMeta(ref: FicRef & { fallbackTitle: string }): Promise<MetaCheck>;
+  /**
+   * Feature 6: delivers a grown (or replaced) followed fic through the same download → upload →
+   * notice sequence as a manual link, inside the same chain. No acknowledgement is sent.
+   */
+  deliverUpdate(req: UpdateRequest, notify: Send): Promise<UpdateDelivery>;
+  /** R8.3: removes every queue item for this work and its spool files; resolves how many. Never touches the Kindle. */
+  discardQueued(ref: FicRef): Promise<number>;
 };
 
 /** Tail of the subprocess's stderr, when the error carries one: for the logs, never for the owner. */
@@ -108,6 +171,8 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
   const windowMinutes = Math.round(config.giveUpAfterMs / 60_000);
   const deferredLimitHours = Math.round(config.deferredGiveUpAfterMs / 3_600_000);
   const now = deps.now ?? Date.now;
+  const fetchMeta = deps.fetchMeta ?? defaultFetchFicMeta;
+  const removeFromKindle = deps.removeFromKindle ?? defaultRemoveFromKindle;
 
   const uploadOptions: UploadOptions = {
     sshKeyPath: config.sshKeyPath,
@@ -155,6 +220,40 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     return result;
   };
 
+  /** Runs an `updates` hook; a failure is logged and never changes the delivery or the queue. */
+  const hook = (workId: string, call: (updates: NonNullable<PipelineDeps["updates"]>) => void): void => {
+    if (deps.updates === undefined) return;
+    try {
+      call(deps.updates);
+    } catch (err) {
+      logger.error("an update hook failed", { workId, error: err });
+    }
+  };
+
+  /**
+   * R5.8: after the new file is uploaded, deletes the previously delivered one. Never throws: a
+   * failure or an unusable name is a warning and the delivery stands. `replaces` comes from state
+   * files, so it must be a plain file name that cannot reach outside `remotePath`.
+   */
+  const deleteReplaced = async (
+    replaces: string | undefined,
+    newEpubPath: string,
+    workId: string,
+  ): Promise<void> => {
+    if (replaces === undefined) return;
+    if (replaces === "" || replaces === "." || replaces === ".." || replaces.includes("/") || replaces.includes("\0")) {
+      logger.warn("not deleting the previous file: unsafe file name", { workId, file: replaces });
+      return;
+    }
+    if (replaces === basename(newEpubPath)) return;
+    const dir = config.remotePath.endsWith("/") ? config.remotePath : `${config.remotePath}/`;
+    try {
+      await removeFromKindle(`${dir}${replaces}`, uploadOptions);
+    } catch (err) {
+      logger.warn("could not delete the previous file from the Kindle", { workId, file: replaces, error: err });
+    }
+  };
+
   /**
    * The delivery message of a delivered fic and the action that goes with it (R3.1, R6.2, R6.4).
    * A follows failure is logged and the plain message is used: the fic was delivered either way.
@@ -162,6 +261,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
   const deliveryNotice = async (
     title: string,
     meta: FicMeta | undefined,
+    updateFrom?: number,
   ): Promise<{ text: string; action?: DeliveryAction }> => {
     try {
       const outcome = await deps.follows.onDelivered(meta);
@@ -171,6 +271,14 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
           break;
         case "updated":
           if (meta !== undefined) {
+            // R6.6: new chapters only when the delivered count is above what the check stored.
+            const added = updateFrom === undefined ? 0 : meta.chapters - updateFrom;
+            if (added > 0) {
+              return {
+                text: messages.deliveredNewChapters(meta.title, added),
+                action: { action: "unfollow", workId: meta.workId },
+              };
+            }
             return {
               text: messages.deliveredFollowUpdated(title, outcome.chapters),
               action: { action: "unfollow", workId: meta.workId },
@@ -187,6 +295,31 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     }
     return { text: messages.delivered(title) };
   };
+
+  /** R6.4, R5.7: the two reasons the daily check makes no AO3 request for a fic (decided inside the chain). */
+  const queueGuard = (ref: FicRef): { kind: "in-queue" } | { kind: "cooling-down"; until: number } | undefined => {
+    if (queue.items().some((item) => item.url === ref.url)) return { kind: "in-queue" };
+    const until = queue.cooldownUntil();
+    return until === undefined ? undefined : { kind: "cooling-down", until };
+  };
+
+  const deliverUpdate = (req: UpdateRequest, notify: Send): Promise<UpdateDelivery> =>
+    exclusive(async () => {
+      const guard = queueGuard(req);
+      if (guard !== undefined) return guard;
+      return deliver({
+        id: deps.newId(),
+        url: req.url,
+        workId: req.workId,
+        say: (message) => safely(notify, message),
+        notify,
+        update: {
+          fromChapters: req.fromChapters,
+          toChapters: req.toChapters,
+          ...(req.replaces !== undefined && { replaces: req.replaces }),
+        },
+      });
+    });
 
   const handle = async (text: string, reply: Send): Promise<void> => {
     const say = (message: string) => safely(reply, message);
@@ -221,47 +354,83 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     await say(messages.ack);
     logger.info("request accepted", { workId: link.workId, id });
 
-    await exclusive(async () => {
-      let result: DownloadResult | undefined;
-      try {
-        result = await download(id, link.canonicalUrl, link.workId);
-        await deps.upload(result.filePath, uploadOptions);
-        logger.info("delivered", { workId: link.workId, title: result.title });
-        const notice = await deliveryNotice(result.title, result.meta);
-        await safely(reply, notice.text, notice.action);
-        await discard(id);
-        return;
-      } catch (err) {
-        if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId: link.workId });
-        else logger.error("request failed", { workId: link.workId, error: err, stderr: stderrOf(err) });
-        if (classifyFailure(err) === "transient") {
-          try {
-            await queue.enqueue({
-              id,
-              url: link.canonicalUrl,
-              stage: result === undefined ? "download" : "upload",
-              ...(result !== undefined && {
-                epubPath: result.filePath,
-                title: result.title,
-                ...(result.meta !== undefined && { meta: result.meta }),
-              }),
-              error: errorText(err),
-            });
-            logger.info("enqueued", { workId: link.workId, id });
-            await say(
-              result === undefined
-                ? messages.queuedDownload(errorText(err), windowMinutes)
-                : messages.queuedUpload(result.title, errorText(err), windowMinutes),
-            );
-            return;
-          } catch (enqueueErr) {
-            logger.error("could not enqueue", { workId: link.workId, error: enqueueErr });
-          }
+    await exclusive(() => deliver({ id, url: link.canonicalUrl, workId: link.workId, say, notify: reply }));
+  };
+
+  /**
+   * The download → upload → notice → discard sequence of one request, shared by every entry point.
+   * It runs inside `exclusive`; the owner-facing texts go through `say` (replies) and `notify`.
+   */
+  const deliver = async (req: {
+    id: string;
+    url: string;
+    workId: string;
+    say: (message: string) => Promise<void>;
+    notify: Send;
+    /** Set by `deliverUpdate`: the check started this delivery (R6). */
+    update?: { fromChapters: number; toChapters: number; replaces?: string };
+  }): Promise<DeliverOutcome> => {
+    const { id, url, workId, say, notify, update } = req;
+    let result: DownloadResult | undefined;
+    try {
+      result = await download(id, url, workId);
+      await deps.upload(result.filePath, uploadOptions);
+      logger.info("delivered", { workId, title: result.title });
+      await deleteReplaced(update?.replaces, result.filePath, workId);
+      const notice = await deliveryNotice(result.title, result.meta, update?.fromChapters);
+      await safely(notify, notice.text, notice.action);
+      if (update === undefined) hook(workId, (u) => u.deliveredManually(workId));
+      await discard(id);
+      return { kind: "delivered" };
+    } catch (err) {
+      if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId });
+      else logger.error("request failed", { workId, error: err, stderr: stderrOf(err) });
+      if (classifyFailure(err) === "transient") {
+        try {
+          await queue.enqueue({
+            id,
+            url,
+            stage: result === undefined ? "download" : "upload",
+            ...(result !== undefined && {
+              epubPath: result.filePath,
+              title: result.title,
+              ...(result.meta !== undefined && { meta: result.meta }),
+            }),
+            error: errorText(err),
+            ...(update !== undefined && {
+              updateFrom: update.fromChapters,
+              updateTo: update.toChapters,
+              ...(update.replaces !== undefined && { replaces: update.replaces }),
+            }),
+          });
+          logger.info("enqueued", { workId, id });
+          await say(
+            result === undefined
+              ? messages.queuedDownload(errorText(err), windowMinutes)
+              : messages.queuedUpload(result.title, errorText(err), windowMinutes),
+          );
+          return {
+            kind: "queued",
+            ao3Unreachable:
+              result === undefined && ["rate-limited", "network"].includes(ao3FailureOf(err)),
+          };
+        } catch (enqueueErr) {
+          logger.error("could not enqueue", { workId, error: enqueueErr });
         }
-        await say(failureMessage(err, result?.title));
-        await discard(id);
       }
-    });
+      await say(failureMessage(err, result?.title));
+      await discard(id);
+      if (update !== undefined) hook(workId, (u) => u.gaveUp({ workId, chapters: update.toChapters }));
+      return { kind: "failed", detail: errorText(err) };
+    }
+  };
+
+  /** R6.8: tells the check that the queue dropped an update it started (items without `updateTo` are not its). */
+  const gaveUpHook = (item: QueueItem): void => {
+    const { updateTo } = item;
+    if (updateTo === undefined) return;
+    const workId = workIdOf(item.url);
+    hook(workId, (u) => u.gaveUp({ workId, chapters: updateTo }));
   };
 
   /** One retry of one item; every outcome ends with the item updated or removed. */
@@ -285,10 +454,15 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
       if (current.epubPath === undefined) throw new Error(`queue item ${current.id} has no EPUB`);
       await deps.upload(current.epubPath, uploadOptions);
       logger.info("delivered on retry", { id: current.id, title: current.title });
+      await deleteReplaced(current.replaces, current.epubPath, workIdOf(current.url));
       await queue.remove(current.id);
       await discard(current.id);
-      const notice = await deliveryNotice(current.title ?? current.url, current.meta);
+      const notice = await deliveryNotice(current.title ?? current.url, current.meta, current.updateFrom);
       await safely(notify, notice.text, notice.action);
+      if (current.updateFrom === undefined) {
+        const workId = workIdOf(current.url);
+        hook(workId, (u) => u.deliveredManually(workId));
+      }
     } catch (err) {
       if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId: workIdOf(current.url) });
       else logger.warn("retry failed", { id: current.id, error: err, stderr: stderrOf(err) });
@@ -296,6 +470,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         await queue.remove(current.id);
         await discard(current.id);
         await safely(notify, failureMessage(err, current.title));
+        gaveUpHook(current);
         return;
       }
       const name = current.title ?? current.url;
@@ -325,6 +500,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
           ? messages.gaveUpDeferred(name, outcome.item.lastError, deferredLimitHours)
           : messages.gaveUp(name, outcome.item.lastError, windowMinutes),
       );
+      gaveUpHook(current);
     }
   };
 
@@ -336,8 +512,41 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     }
   };
 
-  return { handle, processDue };
+  const checkMeta = (ref: FicRef & { fallbackTitle: string }): Promise<MetaCheck> =>
+    exclusive(async () => {
+      const guard = queueGuard(ref);
+      if (guard !== undefined) return guard;
+      const id = deps.newId();
+      try {
+        const dir = await spool.prepare(id);
+        return await fetchMeta(ref.url, dir, {
+          timeoutMs: config.downloadTimeoutMs,
+          workId: ref.workId,
+          fallbackTitle: ref.fallbackTitle,
+        });
+      } finally {
+        await discard(id);
+      }
+    });
+
+  const discardQueued = (ref: FicRef): Promise<number> =>
+    exclusive(async () => {
+      const matching = queue.items().filter((item) => item.url === ref.url);
+      for (const item of matching) {
+        await queue.remove(item.id);
+        await discard(item.id);
+      }
+      return matching.length;
+    });
+
+  return { handle, processDue, checkMeta, discardQueued, deliverUpdate };
 }
+
+/** What `deliver` reports back; `handle` ignores it, `deliverUpdate` returns it. */
+type DeliverOutcome =
+  | { kind: "delivered" }
+  | { kind: "queued"; ao3Unreachable: boolean }
+  | { kind: "failed"; detail: string };
 
 /** A deferred download skipped because AO3 answered 429 since it became due; carries that error. */
 class RateLimitStillOn extends Error {}

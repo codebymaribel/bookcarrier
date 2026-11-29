@@ -86,7 +86,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: `completeUnfollowed` and `noLongerOnAo3` name the title; `noLongerOnAo3` says the Kindle copy stays (R7.1, R8.1, R8.3).
   - Test: **every existing test in `src/fanfic/messages.test.ts` passes unchanged.**
 
-- [ ] **T10 — `src/fanfic/pipeline.ts`: shared request body, `checkMeta`, `discardQueued`** (tests in `src/fanfic/pipeline.test.ts`; fakes as in the existing tests). **Shared code** (the extraction of `handle`'s body is the main regression risk). Uses T2.
+- [x] **T10 — `src/fanfic/pipeline.ts`: shared request body, `checkMeta`, `discardQueued`** (tests in `src/fanfic/pipeline.test.ts`; fakes as in the existing tests). **Shared code** (the extraction of `handle`'s body is the main regression risk). Uses T2.
   - Extract the download → upload → notice → discard sequence of `handle` into one internal function with no behavior change; add `PipelineDeps.fetchMeta`; `queue` `Pick` gains `"items"`; add `Pipeline.checkMeta` and `Pipeline.discardQueued`.
   - Test: **every existing test in `src/fanfic/pipeline.test.ts` passes unchanged** (only the new optional dependency is added to the test setup); the existing `handle` tests also show the message order and the call order are unchanged (R1.2, criterion 19).
   - Test: `checkMeta` runs inside the chain: a manual `handle` and a `checkMeta` started together never overlap (deferred promises), and no download runs during a meta run (R5.3).
@@ -94,7 +94,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: `checkMeta` prepares a spool directory, passes it to `fetchMeta`, discards it afterwards, also when `fetchMeta` throws; a `DownloadLaunchError` is rethrown; every `MetaResult` kind passes through unchanged (R5.1, R5.3).
   - Test: `discardQueued` removes only the items with that URL, discards each one's spool, resolves how many, runs inside the chain, and never calls `removeFromKindle` or any give-up hook (R8.3, criterion 29).
 
-- [ ] **T11 — `src/fanfic/pipeline.ts`: `deliverUpdate`, delivery messages and the first-attempt failure** (tests in `src/fanfic/pipeline.test.ts`). **Shared code** (`deliveryNotice` gains an optional argument). Uses T7, T9, T10.
+- [x] **T11 — `src/fanfic/pipeline.ts`: `deliverUpdate`, delivery messages and the first-attempt failure** (tests in `src/fanfic/pipeline.test.ts`). **Shared code** (`deliveryNotice` gains an optional argument). Uses T7, T9, T10.
   - `UpdateRequest` (`fromChapters`, `toChapters`, `replaces?`), `UpdateDelivery`; `deliveryNotice(title, meta, updateFrom?)` chooses the text; the enqueue stores `updateFrom`/`updateTo`/`replaces`; `retry()` passes `current.updateFrom`.
   - Test: guards inside the chain: `in-queue` and `cooling-down` make no `download` call (R6.4, R5.7, criteria 17 and 28); no `ack` is sent (R11.1).
   - Test: happy path, `meta.chapters` 14 vs `updateFrom` 12 → one message `deliveredNewChapters(title, 2)` with the `unfollow` action; 13 → the singular text; the title is `meta.title` (R6.1, R6.2, R6.6, criterion 8); `onDelivered` stored the new count.
@@ -106,7 +106,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: a permanent failure on the first attempt (`DownloadLaunchError`, an empty EPUB, `UploadConfigError`) → exactly one `failureMessage(err, title)` text, the same `handle` sends for it; nothing enqueued; spool cleaned; result `failed` (R6.10, criterion 27).
   - Test: **every existing test in `src/fanfic/pipeline.test.ts` passes unchanged.**
 
-- [ ] **T12 — `src/fanfic/pipeline.ts`: give-up and manual-delivery hooks, and the R5.8 delete** (tests in `src/fanfic/pipeline.test.ts`). **Shared code.** Uses T8, T11.
+- [x] **T12 — `src/fanfic/pipeline.ts`: give-up and manual-delivery hooks, and the R5.8 delete** (tests in `src/fanfic/pipeline.test.ts`). **Shared code.** Uses T8, T11.
   - `PipelineDeps.updates?: { gaveUp; deliveredManually }`, `PipelineDeps.removeFromKindle`, the `deleteReplaced` step after a successful upload in `deliverUpdate` and `retry()`.
   - Test: a retry that gives up (window ran out), one that gives up at the 24 h deferral limit, and one removed for a permanent failure each call `updates.gaveUp({workId, chapters: updateTo})` after feature 2's message; an item **without** `updateTo` (a manual link) calls nothing (R6.8, criteria 25 and 31).
   - Test: the first-attempt permanent failure of T11 also calls `gaveUp` with `toChapters` (R6.10, criterion 27).
