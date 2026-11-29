@@ -62,3 +62,59 @@ export function isRateLimited(err: unknown): boolean {
   const text = `${err.stderr}\n${err.message}`;
   return RATE_LIMIT_PATTERNS.some((re) => re.test(text));
 }
+
+/**
+ * Why an AO3 request failed, for the daily check (design "Failure classes"). Only `rate-limited` and
+ * `network` stop a check; `http-error` and `other` skip the fic.
+ */
+export type Ao3FailureKind = "rate-limited" | "network" | "http-error" | "other";
+
+/** An `HTTPErrorFFF` carries its HTTP status in parentheses at the end of the message. */
+const HTTP_ERROR_PATTERNS: readonly RegExp[] = [
+  /HTTP Error in FFF .*\(\d{3}\)/,
+  /HTTPErrorFFF.*\(\d{3}\)/,
+  /you don't have permission/i,
+];
+
+const NETWORK_PATTERNS: readonly RegExp[] = [
+  /requests\.exceptions\.(?:ConnectionError|Timeout|ConnectTimeout|ReadTimeout|SSLError|ProxyError|ChunkedEncodingError)/,
+  /urllib3\.exceptions/,
+  /Max retries exceeded/i,
+  /Name or service not known/i,
+  /nodename nor servname/i,
+  /Temporary failure in name resolution/i,
+  /Network is unreachable/i,
+  /Connection reset/i,
+  /RemoteDisconnected/i,
+];
+
+/**
+ * Classifies FanFicFare output text (stderr + message). Order matters: rate limit, then HTTP status
+ * errors, then connection errors. An unrecognized text is `other`, never `network`.
+ */
+export function classifyAo3Failure(text: string): Ao3FailureKind {
+  if (RATE_LIMIT_PATTERNS.some((re) => re.test(text))) return "rate-limited";
+  if (HTTP_ERROR_PATTERNS.some((re) => re.test(text))) return "http-error";
+  if (NETWORK_PATTERNS.some((re) => re.test(text))) return "network";
+  return "other";
+}
+
+/** {@link classifyAo3Failure} for a downloader error: a timeout counts as network; non-download errors are `other`. */
+export function ao3FailureOf(err: unknown): Ao3FailureKind {
+  if (!(err instanceof DownloadFailedError)) return "other";
+  if (err.reason === "timeout") return "network";
+  if (err.reason !== "exit-code") return "other";
+  return classifyAo3Failure(`${err.stderr}\n${err.message}`);
+}
+
+const STORY_GONE_PATTERNS: readonly RegExp[] = [
+  /StoryDoesNotExist/i,
+  /story does not exist/i,
+  /\((?:404|410)\)/,
+  /HTTP Error 404/i,
+];
+
+/** Does this text say the work no longer exists? Login, adult-check and 403/5xx texts do not (R8.2). */
+export function isStoryGone(text: string): boolean {
+  return STORY_GONE_PATTERNS.some((re) => re.test(text));
+}
