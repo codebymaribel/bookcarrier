@@ -14,7 +14,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
 
 ## Tasks
 
-- [ ] **T1 — `src/fanfic/failure.ts`: `classifyAo3Failure`, `ao3FailureOf`, `isStoryGone`** (test `src/fanfic/failure.test.ts`). **Shared code** (additions only).
+- [x] **T1 — `src/fanfic/failure.ts`: `classifyAo3Failure`, `ao3FailureOf`, `isStoryGone`** (test `src/fanfic/failure.test.ts`). **Shared code** (additions only).
   - `Ao3FailureKind = "rate-limited" | "network" | "http-error" | "other"`; exported through `src/fanfic/index.ts`.
   - Test: a 429 traceback (`HTTPErrorFFF … (429)`, `429 Client Error`, `Too Many Requests`) → `rate-limited`; `HTTPErrorFFF … (403)`, `(503)` and "you don't have permission" → `http-error`; a work id that merely contains `429` → not `rate-limited` (R9.1, R5.9).
   - Test: `requests.exceptions.ConnectionError`/`ReadTimeout`/`SSLError`, "Max retries exceeded", "Name or service not known", "Network is unreachable", "Connection reset" → `network`; an unknown traceback → `other` (not `network`, design "Unrecognized failures") (R9.1, R5.9).
@@ -23,7 +23,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: **every existing test in `src/fanfic/failure.test.ts` passes unchanged** (`classifyFailure`, `isRateLimited`).
   - One-off, outside the suite: run `fanficfare` on a canonical URL **with the network off** (nothing leaves the machine), and add the captured stderr as a fixture for the `network` test above.
 
-- [ ] **T2 — `src/fanfic/meta-check.ts`: `fetchFicMeta`, the meta-only runner** (test `src/fanfic/meta-check.test.ts`). `spawn` mocked, as in `downloader.test.ts`. Uses T1; exported through `src/fanfic/index.ts` with `MetaResult`.
+- [x] **T2 — `src/fanfic/meta-check.ts`: `fetchFicMeta`, the meta-only runner** (test `src/fanfic/meta-check.test.ts`). `spawn` mocked, as in `downloader.test.ts`. Uses T1; exported through `src/fanfic/index.ts` with `MetaResult`.
   - Test: the arguments are exactly `<url> -m -j -z --no-output --non-interactive`, `cwd` is the given directory, stdin is ignored (R5.1).
   - Test: stdout with one JSON object, `numChapters` `12`, `"12"` and `"1,204"`, `status` `Completed`/`In-Progress`/other → `meta` with `12`, `12`, `1204` and the three statuses; leading noise before the first `{` is tolerated (R5.4).
   - Test: exit 0 with JSON whose `numChapters` is `0`, `"abc"` or missing → `unusable`, not `gone` (R5.5).
@@ -34,7 +34,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: `spawn` emitting `error` (ENOENT) → rejects with `DownloadLaunchError`, never `gone`; stdout above 1 MiB → `unusable`.
   - Test: the process is never given a download flag (`-f`, `-o`, `--json-meta-file`): no EPUB is requested (R5.1, criterion 7).
 
-- [ ] **T3 — `src/shared/config.ts`: `dailyCheckTime`, `dailyCheckPauseMs`, `dailyCheckStatePath`, `configWarnings`** (test `src/shared/config.test.ts`). **Shared code** (`ResolvedConfig` changes shape for one field).
+- [x] **T3 — `src/shared/config.ts`: `dailyCheckTime`, `dailyCheckPauseMs`, `dailyCheckStatePath`, `configWarnings`** (test `src/shared/config.test.ts`). **Shared code** (`ResolvedConfig` changes shape for one field).
   - `ResolvedConfig.dailyCheckTime: string | undefined` and `configWarnings: readonly string[]`; the other two fields follow the usual rule. `parseConfig` stays pure.
   - Test: absent → `dailyCheckTime` `"12:00"`, `dailyCheckPauseMs` `60000`, `dailyCheckStatePath` `~/.bookcarrier/daily-check.json` expanded; `~/x.json` expanded (R2.1, R2.3, R2.4, criterion 2).
   - Test: `"00:00"`, `"09:05"`, `"23:59"` valid, no warning (R2.1).
@@ -44,7 +44,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: `dailyCheckStatePath` empty or non-string → `ConfigError` naming the field (R2.4); `deferredRetryMs` is the only retry-delay field (R2.6).
   - Test: **every existing test in `src/shared/config.test.ts` passes unchanged**; the existing `ResolvedConfig` consumers still type-check.
 
-- [ ] **T4 — `src/daily-check/schedule.ts`: UTC time rules** (test `src/daily-check/schedule.test.ts`). Pure, no I/O; new context folder.
+- [x] **T4 — `src/daily-check/schedule.ts`: UTC time rules** (test `src/daily-check/schedule.test.ts`). Pure, no I/O; new context folder.
   - `parseTimeOfDay`, `latestScheduledAtOrBefore`, `nextScheduledAfter`, `isDue`, `DAY_MS`.
   - Test: `"12:00"` is due at 12:00 UTC with `lastCheckAt` yesterday, not due at 12:30 UTC once `lastCheckAt` ≥ 12:00 today (R3.2, R3.3, criterion 1).
   - Test: slept 23:00→15:00 UTC with `lastCheckAt` yesterday → due once (R3.4, criterion 3); down at 12:00 and started at 13:00 → due once, and not due when it already ran today (criterion 4).
