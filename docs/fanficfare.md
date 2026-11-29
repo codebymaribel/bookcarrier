@@ -9,7 +9,8 @@ Version checked for this document: **FanFicFare 4.63.0** (Homebrew, `brew instal
 | What | Where | Value |
 | --- | --- | --- |
 | Binary | `src/fanfic/downloader.ts` `FANFICFARE_BIN` | `fanficfare`, found on the `PATH` |
-| Only entry point | `src/fanfic/downloader.ts` `downloadEpub(url, outDir, opts)` | one subprocess per download |
+| Download entry point | `src/fanfic/downloader.ts` `downloadEpub(url, outDir, opts)` | one subprocess per download |
+| Metadata-only entry point | `src/fanfic/meta-check.ts` `fetchFicMeta(url, outDir, opts)` | one subprocess per fic checked by the daily check |
 | Arguments | `downloadEpub` | `<url> -f epub --non-interactive --json-meta-file -o output_filename=${storyId}-${title}${formatext}` |
 | Working directory | `cwd` of the subprocess | `outDir`, an empty spool folder for this request |
 | Timeout | config `downloadTimeoutMs` | default `600000` (10 min), then `SIGKILL` |
@@ -17,7 +18,7 @@ Version checked for this document: **FanFicFare 4.63.0** (Homebrew, `brew instal
 
 ## Who calls it
 
-There is exactly one place that runs FanFicFare: `downloadEpub` in `src/fanfic/downloader.ts`. Everything else reaches it through the pipeline in `src/fanfic/pipeline.ts`, which receives it as the `download` dependency (`PipelineDeps.download`) so tests can replace it with a fake.
+There are two places that run FanFicFare: `downloadEpub` in `src/fanfic/downloader.ts` (a full download) and `fetchFicMeta` in `src/fanfic/meta-check.ts` (metadata only, see [The metadata-only check](#the-metadata-only-check-daily-check)). Everything else reaches it through the pipeline in `src/fanfic/pipeline.ts`, which receives it as the `download` dependency (`PipelineDeps.download`) so tests can replace it with a fake.
 
 ```
 Telegram message with an AO3 link
@@ -117,6 +118,44 @@ What changes for a rate-limited download (feature 2, R8; `src/retry-queue/queue.
 
 Bookcarrier only runs FanFicFare when the owner sends a link or the queue retries one, so the request rate stays low. See [docs/specs/02-retry-queue/requirements.md](specs/02-retry-queue/requirements.md) (R8) and [docs/specs/05-follow/research.md](specs/05-follow/research.md) §2 and §4. A deferred download that finally succeeds reads its metadata like any other, so Follow is offered when it is delivered.
 
+## The metadata-only check (daily check)
+
+Once a day, the daily check (feature 6, `src/daily-check/daily-check.ts`) looks at every followed fic without downloading it. It calls `fetchFicMeta` in `src/fanfic/meta-check.ts`, which runs:
+
+```sh
+fanficfare <url> -m -j -z --no-output --non-interactive
+```
+
+| Argument | Why |
+| --- | --- |
+| `-m` (`--meta-only`) | Reads the work's metadata only: no chapters are fetched. |
+| `-j` (`--json-meta`) | Prints the metadata as one JSON object on stdout. |
+| `-z` (`--no-meta-chapters`) | Does not add the metadata pseudo-chapters. |
+| `--no-output` | Writes no file. |
+| `--non-interactive` | Never stops to ask a question (login, adult check); with stdin closed a prompt fails at once. |
+
+It runs in an empty folder of the spool, one subprocess at a time through the same chain as downloads and queue retries, with the same `downloadTimeoutMs` timeout. `numChapters` and `status` are read from the JSON by the same `parseFicMeta` as above.
+
+`fetchFicMeta` returns one of four results (anything else it cannot read is `unusable`, never a guess):
+
+| Result | When | What the daily check does |
+| --- | --- | --- |
+| `meta` | stdout has a JSON object with a valid `numChapters` | compares it with the stored count (new chapters, fewer chapters, complete, unchanged) |
+| `gone` | the work does not exist: FanFicFare prints `Story does not exist` on **stdout** and exits **0** (also accepted: a non-zero exit with `StoryDoesNotExist`, `(404)` or `(410)` on stderr) | unfollows the fic and tells the owner; the Kindle copy stays |
+| `unusable` | exit 0 but no valid JSON or `numChapters` (a login page, an adult check, stdout above 1 MiB, empty output) | logs a warning, leaves the fic unchanged, tells nobody |
+| `failed` | non-zero exit (or the timeout, reported as `network`), with a class from `classifyAo3Failure`: `rate-limited`, `network`, `http-error` (403/5xx, permission page) or `other` | see below |
+
+A launch failure (`fanficfare` not installed or not on the `PATH`) is not a result: it throws `DownloadLaunchError`, the same as `downloadEpub`; the daily check logs an error and skips that fic.
+
+**How failures stop or skip the check:**
+
+- `rate-limited` (429) and `network` (including a timeout) **stop** the check at once. The fic that failed and the ones not yet checked are kept in `daily-check.json` and retried every `deferredRetryMs` (2 h by default). The owner is told nothing.
+- `http-error` and `other` **skip** that fic with a warning in the log; the check goes on with the next one and the fic is asked again the next day.
+- If any retry-queue item is deferred by AO3's rate limit, no meta request is sent at all: the check waits until the later of the cooldown end and `deferredRetryMs`.
+- A fic that already has a retry-queue item is skipped without any request.
+
+**Requests to AO3.** A metadata-only run costs **2 requests** (the work page and `/navigate`). A fic whose chapters changed then also gets a full download (about 3 more, see "Configuration"), so about **5** in total, and only when the chapter count grew (or is lower, which replaces the file); a day with nothing new costs 2 requests per followed fic. `dailyCheckPauseMs` (default `60000`, 60 s) is the pause between the end of one fic's check and the start of the next one's, never after the last one, on top of FanFicFare's own ~4 s between requests.
+
 ## The metadata file
 
 With `--json-meta-file`, FanFicFare writes `<output_filename>.json` (`<storyId>-<title>.epub.json`) in the same folder as the EPUB, for example `12345678-My_Fic_Title.epub.json`. After finding the EPUB, `downloadEpub` reads `<filePath>.json` (when it knows the work id) and passes it to `parseFicMeta` (`src/fanfic/fic-meta.ts`). Two fields matter:
@@ -134,5 +173,6 @@ Tests never run the real `fanficfare` and never touch AO3. They sit next to the 
 
 - `src/fanfic/downloader.test.ts`: the arguments, the spool-folder handling, the timeout, the error cases and the metadata file, with a stand-in process;
 - `src/fanfic/failure.test.ts`: transient vs permanent and the rate-limit detection;
+- `src/fanfic/meta-check.test.ts`: `fetchFicMeta`'s arguments, the four results and the launch failure, with a stand-in process;
 - `src/fanfic/fic-meta.test.ts`: `parseFicMeta` (the comma-grouped `numChapters`, the status);
 - `src/fanfic/pipeline.test.ts`: the pipeline injects a fake `download` through its dependencies.

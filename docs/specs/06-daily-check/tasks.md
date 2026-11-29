@@ -151,7 +151,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: every message goes through `notify` (the owner notifier) and nothing else sends (R1.1); no message for a skipped, equal, unusable, interrupted or postponed fic (R11.1).
   - Test: a `DownloadLaunchError` thrown by `checkMeta` is logged at error level and the fic skipped like R5.9; any other throw is treated as an interruption.
 
-- [ ] **T15 — Startup wiring: `src/app/daemon.ts`** (test `src/app/daemon.test.ts`). **Shared code.** Uses T3, T12, T14.
+- [x] **T15 — Startup wiring: `src/app/daemon.ts`** (test `src/app/daemon.test.ts`). **Shared code.** Uses T3, T12, T14.
   - `createDaemon` logs `configWarnings` at WARN; builds the state store and `DailyCheck` unless `dailyCheckTime` is `undefined`; connects the pipeline hooks with the late binding of `scheduler`; `Daemon.dailyCheck`, `start()` and `stop()`; `DaemonOptions.fetchMeta` and `removeFromKindle`. `src/index.ts` is unchanged.
   - Test: an invalid `dailyCheckTime` → the daemon starts, the WARN names the field and the value, no `DailyCheck` exists, no state file is created, `fetchMeta` is never called even with a due-looking state, and the queue, follows and pipeline work (R2.2, criterion 2).
   - Test: a corrupt `daily-check.json` → the daemon starts, the error log names the backup path, the state is empty, and **no** message is sent to the owner (R4.2, criterion 20).
@@ -159,7 +159,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: the hooks reach the check: a give-up of a check-started item records the count; a manual delivery clears it (R6.8).
   - Test: **every existing test in `src/app/daemon.test.ts`, `follow.e2e.test.ts` and `binaries.test.ts` passes unchanged**; `src/telegram/*.test.ts` pass unchanged (R1.2, criterion 19: no new command, no new button, the Follow/Unfollow taps as before).
 
-- [ ] **T16 — End-to-end: `src/app/daily-check.e2e.test.ts`** (as `follow.e2e.test.ts`). Real queue, follows, state and spool over temp files; fake `fetchMeta`, `download`, `upload`, `removeFromKindle`, clock and timers; the bot faked as in `follow.e2e.test.ts`.
+- [x] **T16 — End-to-end: `src/app/daily-check.e2e.test.ts`** (as `follow.e2e.test.ts`). Real queue, follows, state and spool over temp files; fake `fetchMeta`, `download`, `upload`, `removeFromKindle`, clock and timers; the bot faked as in `follow.e2e.test.ts`.
   - Test: a grown fic with the Kindle down → enqueued once, the stored count stays 12, the next check skips it (no `fetchMeta` call), the Kindle comes back → one message `I sent you … new chapters …` with the Unfollow button and the count becomes 14 (R6.2, R6.4, R6.7, R10.1, criteria 8, 9, 28, 30).
   - Test: a fic whose update the queue gives up on is not enqueued again at the same count, and is at a higher count; a manual link the queue gave up on is checked normally the next day (R6.8, criteria 25 and 31).
   - Test: a replacement with the Kindle down is enqueued with `replaces`; its retry uploads, deletes the old file once and sends the normal message; the follow's `remoteFile` and count are updated (R5.8, criterion 22).
@@ -167,7 +167,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: a 429 on fic 2 of 5, then a restart, then the resume from the stored list (R9, criteria 14 and 15).
   - Test: the owner receives only the messages listed in R11.1 during a full day with all the above (R11.1, criterion 10).
 
-- [ ] **T17 — Documentation.** No unit test.
+- [x] **T17 — Documentation.** No unit test.
   - `config.example.json`: `dailyCheckTime` (`"12:00"`, UTC), `dailyCheckPauseMs` (`60000`), `dailyCheckStatePath` with defaults (R2.5).
   - `README.md` and `README.es.md`: config table rows for the three fields, `dailyCheckTime` stating that it is **UTC** with the Argentina example (`"12:00"` is 09:00 in Argentina, UTC−3) and that an invalid value disables the check with a warning (R2.5); a "Using it" row for the daily check (one message per updated fic, automatic unfollow of complete or deleted fics, nothing else); a "How it works" step for the meta-only check, the pause and the retry every `deferredRetryMs`; the roadmap (6 = daily check done, 7 = commands).
   - `docs/fanficfare.md`: the meta-only command and its flags, what it prints, and how deleted, login/adult and 429 show up (research §1); the new files (`src/fanfic/meta-check.ts`).
