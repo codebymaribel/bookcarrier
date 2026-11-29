@@ -118,7 +118,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: the upload failing (Kindle asleep) enqueues with `replaces` and does **not** delete; the retry's successful upload then deletes once (R5.8, criterion 22).
   - Test: **every existing test in `src/fanfic/pipeline.test.ts` passes unchanged.**
 
-- [ ] **T13 — `src/daily-check/daily-check.ts`: scheduler, persistence and run loop** (test `src/daily-check/daily-check.test.ts`). Fake `now`, Vitest fake timers, fake `pipeline`/`follows`/`notify`, a store in a temp directory. Uses T4, T9.
+- [x] **T13 — `src/daily-check/daily-check.ts`: scheduler, persistence and run loop** (test `src/daily-check/daily-check.test.ts`). Fake `now`, Vitest fake timers, fake `pipeline`/`follows`/`notify`, a store in a temp directory. Uses T4, T9.
   - `createDailyCheck`, `WAKE_CAP_MS`; `start`, `stop`, `nextWakeAt`; the serialized state writes; the per-fic decisions are stubbed to "done" here and filled in by T14.
   - Test: nothing runs before `start()` (R3.7); with the time reached, one run starts and none starts at +30 min (R3.2, R3.3, criterion 1).
   - Test: exactly **one** timer is armed at any time, never two; its delay is `min(next event − now, 15 min)`; a wake-up while nothing is due does no request and no file write (the store is not touched) (R3.5, R9.2).
@@ -134,7 +134,7 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
   - Test: `stop()` clears the wake-up timer and the pause timer and ends the loop with no further call; afterwards no timer is left (R3.5, design "Shutdown").
   - Test: a state write that fails is logged and the check goes on.
 
-- [ ] **T14 — `src/daily-check/daily-check.ts`: per-fic decisions, give-up records and messages** (test `src/daily-check/daily-check.test.ts`). Fake pipeline. Uses T13.
+- [x] **T14 — `src/daily-check/daily-check.ts`: per-fic decisions, give-up records and messages** (test `src/daily-check/daily-check.test.ts`). Fake pipeline. Uses T13.
   - The decision order of the design's flow; `onUpdateGaveUp` and `onManualDelivery`; the owner notices through `notify` only (R1.1).
   - Test: equal count, not Completed → nothing, no message (R5.6, R11.1, criterion 10).
   - Test: `n > stored` → `deliverUpdate({from: stored, to: n, replaces: undefined})`; `delivered` → done, no message from the check itself (the pipeline sent it) (R6.1, criterion 8).
