@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { appendTail, summarizeStderr } from "../shared/index.js";
 import { type FicMeta, parseFicMeta } from "./fic-meta.js";
 
@@ -109,7 +109,8 @@ async function readMeta(result: DownloadResult, url: string, workId: string): Pr
     return warn(err instanceof Error ? err.message : String(err));
   }
   const meta = parseFicMeta(raw, { workId, url, fallbackTitle: result.title });
-  return meta === undefined ? warn("invalid or missing numChapters") : { ...result, meta };
+  if (meta === undefined) return warn("invalid or missing numChapters");
+  return { ...result, meta: { ...meta, remoteFile: basename(result.filePath) } };
 }
 
 /**

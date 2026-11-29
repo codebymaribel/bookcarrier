@@ -85,3 +85,11 @@ describe("parseFicMeta — identity and text fields", () => {
     expect(meta?.author).toBe("");
   });
 });
+
+describe("parseFicMeta — remoteFile (feature 6, R5.8)", () => {
+  it("never sets remoteFile: it comes from the downloader, not FanFicFare's JSON", () => {
+    const meta = parseFicMeta(json({ remoteFile: "evil.epub" }), LINK);
+    expect(meta).toBeDefined();
+    expect(meta).not.toHaveProperty("remoteFile");
+  });
+});

@@ -52,6 +52,10 @@ export type EnqueueInput = {
   error: string;
   /** Enqueue straight into the deferred state, first attempt at this epoch ms (cooldown, S6). */
   deferredUntil?: number;
+  /** Daily-check update (feature 6): see {@link QueueItem}. */
+  updateFrom?: number;
+  updateTo?: number;
+  replaces?: string;
 };
 
 export type FailureOptions = {
@@ -137,6 +141,9 @@ export function createQueue(options: QueueOptions): Queue {
         ...(input.epubPath !== undefined && { epubPath: input.epubPath }),
         ...(input.title !== undefined && { title: input.title }),
         ...(input.meta !== undefined && { meta: input.meta }),
+        ...(input.updateFrom !== undefined && { updateFrom: input.updateFrom }),
+        ...(input.updateTo !== undefined && { updateTo: input.updateTo }),
+        ...(input.replaces !== undefined && { replaces: input.replaces }),
         attempts: 0,
         firstQueuedAt: at,
         nextAttemptAt: input.deferredUntil ?? at + (backoffFor(0, backoffMs) ?? 0),

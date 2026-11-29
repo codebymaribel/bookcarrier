@@ -144,6 +144,7 @@ describe("downloadEpub — chapter metadata (feature 5, R2.1, R2.3)", () => {
     child.emit("close", 0, null);
     const result = await promise;
     expect(result.meta).toEqual({
+      remoteFile: EPUB, // T5: adjusted, the meta now carries the delivered file name
       workId: WORK_ID,
       url: URL_,
       title: "Real Title",
@@ -152,6 +153,17 @@ describe("downloadEpub — chapter metadata (feature 5, R2.1, R2.3)", () => {
       status: "in-progress",
     });
     expect(result.metaWarning).toBeUndefined();
+  });
+
+  it("remoteFile is the EPUB's file name, also when FanFicFare turned accents into _ (R5.8)", async () => {
+    const name = "65164981-Fooled_ A_ ni_o.epub";
+    await writeFile(join(outDir, name), "x");
+    await writeFile(join(outDir, `${name}.json`), meta(3));
+    const promise = start();
+    child.emit("close", 0, null);
+    const result = await promise;
+    expect(result.meta?.remoteFile).toBe(name);
+    expect(result.meta?.remoteFile).not.toContain("/");
   });
 
   it("one .epub + one .json is not 'multiple files'", async () => {

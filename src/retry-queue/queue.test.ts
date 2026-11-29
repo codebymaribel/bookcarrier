@@ -412,3 +412,49 @@ describe("remove and lookups", () => {
     await expect(queue.recordFailure("x", "e")).rejects.toThrow(/unknown queue item/);
   });
 });
+
+describe("update fields (feature 6, R6.7, R6.8, R5.8)", () => {
+  const update = { updateFrom: 12, updateTo: 14, replaces: "1-Title.epub" };
+  const meta: FicMeta = {
+    workId: "1",
+    url: "https://archiveofourown.org/works/1",
+    title: "Title",
+    author: "A",
+    chapters: 14,
+    status: "in-progress",
+    remoteFile: "1-Title.epub",
+  };
+
+  it("enqueue copies updateFrom, updateTo and replaces and persists them", async () => {
+    const { queue, writes } = setup();
+    const item = await queue.enqueue({ url: "u", stage: "upload", epubPath: "/p", title: "T", meta, error: "e", ...update });
+    expect(item).toMatchObject(update);
+    expect(item.meta).toEqual(meta);
+    expect(writes.at(-1)?.items[0]).toMatchObject(update);
+  });
+
+  it("an enqueue without them leaves the fields absent", async () => {
+    const { queue, writes } = setup();
+    const item = await queue.enqueue({ url: "u", stage: "download", error: "e" });
+    for (const key of ["updateFrom", "updateTo", "replaces"]) {
+      expect(item).not.toHaveProperty(key);
+      expect(writes.at(-1)?.items[0]).not.toHaveProperty(key);
+    }
+  });
+
+  it("promoteToUpload keeps them", async () => {
+    const { queue, writes } = setup();
+    await queue.enqueue({ url: "u", stage: "download", error: "429", ...update });
+    const promoted = await queue.promoteToUpload("id-1", "/p", "T", meta);
+    expect(promoted).toMatchObject({ stage: "upload", ...update, meta });
+    expect(writes.at(-1)?.items[0]).toMatchObject(update);
+  });
+
+  it("recordFailure keeps them; they coexist with deferred", async () => {
+    const { queue } = setup();
+    await queue.enqueue({ url: "u", stage: "download", error: "429", deferredUntil: 7 * HOUR, ...update });
+    const out = await queue.recordFailure("id-1", "again");
+    expect(out.item).toMatchObject({ deferred: true, ...update });
+    expect(queue.items()[0]).toMatchObject({ deferred: true, ...update });
+  });
+});
