@@ -231,3 +231,150 @@ describe("follows file at startup (R5.2, R5.3; acceptance 8, 9, 15)", () => {
     daemon.stop();
   });
 });
+
+describe("daily check at startup (feature 6: R2.2, R3.5, R3.7, R4.2, R6.8; acceptance 2, 20)", () => {
+  const T0 = Date.UTC(2026, 0, 1, 13, 0); // 13:00 UTC, past the 12:00 check time
+  const URL1 = "https://archiveofourown.org/works/1";
+  const FOLLOWED: FicMeta & { followedAt: number; updatedAt: number } = {
+    workId: "1",
+    url: URL1,
+    title: "Title",
+    author: "Someone",
+    chapters: 12,
+    status: "in-progress",
+    followedAt: 1,
+    updatedAt: 2,
+  };
+  const sameMeta = async () => ({
+    kind: "meta" as const,
+    meta: { ...FOLLOWED, followedAt: undefined, updatedAt: undefined } as unknown as FicMeta,
+  });
+  const readState = async () => JSON.parse(await readFile(config.dailyCheckStatePath, "utf8"));
+  const exists = async (p: string) =>
+    readFile(p).then(
+      () => true,
+      () => false,
+    );
+
+  async function followOne(): Promise<void> {
+    await writeFile(config.followsPath, JSON.stringify({ version: 1, followed: [FOLLOWED], recent: [] }));
+  }
+
+  it("an invalid dailyCheckTime → starts, WARN names field and value, no DailyCheck, no state file, no meta run, the rest works (R2.2, acceptance 2)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: T0 });
+    const warning = '"dailyCheckTime" is invalid (got "9:00"; expected "HH:MM" in UTC)';
+    config = { ...config, dailyCheckTime: undefined, configWarnings: [warning] };
+    await followOne();
+    const stale = JSON.stringify({ version: 1, lastCheckAt: 1, remaining: ["1"], retryAt: 1, gaveUp: {} });
+    await writeFile(config.dailyCheckStatePath, stale); // looks due; must stay untouched
+    const logger = silent();
+    const fetchMeta = vi.fn(sameMeta);
+    const notify = vi.fn(async () => {});
+    const download = vi.fn(async () => ({ filePath: join(root, "x.epub"), title: "Title", meta: undefined }));
+    const upload = vi.fn(async () => {});
+    const daemon = await createDaemon(config, { logger, notify, fetchMeta, download: download as never, upload });
+    expect(logger.warn).toHaveBeenCalledWith(warning);
+    expect(daemon.dailyCheck).toBeUndefined();
+    daemon.start();
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+    expect(fetchMeta).not.toHaveBeenCalled();
+    expect(await readFile(config.dailyCheckStatePath, "utf8")).toBe(stale);
+    // the queue, follows and pipeline work
+    expect((await daemon.follows.follow("1")).kind).toBe("already");
+    await daemon.pipeline.handle(URL1, notify);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(messages.delivered("Title"));
+    daemon.stop();
+  });
+
+  it("no state file is created when the check is disabled (acceptance 2)", async () => {
+    const daemon = await createDaemon(config, { logger: silent(), notify: vi.fn(async () => {}) });
+    daemon.start();
+    expect(await exists(config.dailyCheckStatePath)).toBe(false);
+    daemon.stop();
+  });
+
+  it("a corrupt daily-check.json → starts, the error log names the backup, empty state, the owner is not messaged (R4.2, acceptance 20)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: T0 });
+    config = { ...config, dailyCheckTime: "12:00" };
+    await writeFile(config.dailyCheckStatePath, "{ broken");
+    const logger = silent();
+    const notify = vi.fn(async () => {});
+    const daemon = await createDaemon(config, { logger, notify, fetchMeta: vi.fn(sameMeta) });
+    const backups = (await readdir(root)).filter((n) => n.startsWith("daily-check.json.corrupt-"));
+    expect(backups).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("daily check"), {
+      corruptBackup: join(root, backups[0]!),
+    });
+    expect(daemon.dailyCheck).toBeDefined();
+    daemon.start();
+    // empty state + the time passed → the check runs as if none had run, and says nothing
+    await vi.waitFor(async () => expect((await readState()).lastCheckAt).toBe(T0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify).not.toHaveBeenCalled();
+    daemon.stop();
+  });
+
+  it("nothing runs before start(); start() begins the check; stop() leaves no timer (R3.5, R3.7)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: T0 });
+    config = { ...config, dailyCheckTime: "12:00" };
+    await followOne();
+    const fetchMeta = vi.fn(sameMeta);
+    const daemon = await createDaemon(config, { logger: silent(), notify: vi.fn(async () => {}), fetchMeta });
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+    expect(fetchMeta).not.toHaveBeenCalled();
+    expect(await exists(config.dailyCheckStatePath)).toBe(false);
+    daemon.start();
+    await vi.waitFor(() => expect(fetchMeta).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0)); // run over, wake-up armed
+    daemon.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("pollUntilStopped still stops the daemon, check included, when polling dies (R3.5, feature 2 relaunch fix)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: T0 });
+    const { pollUntilStopped } = await import("./daemon.js");
+    config = { ...config, dailyCheckTime: "12:00" };
+    const daemon = await createDaemon(config, {
+      logger: silent(),
+      notify: vi.fn(async () => {}),
+      fetchMeta: vi.fn(sameMeta),
+    });
+    const conflict = new Error("409");
+    const bot = {
+      start: vi.fn(async (opts?: { onStart?: (info: { username: string }) => void }) => {
+        opts?.onStart?.({ username: "b" });
+        await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+        throw conflict;
+      }),
+    };
+    await expect(pollUntilStopped(bot, daemon, silent())).rejects.toBe(conflict);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the hooks reach the check: a first-attempt give-up records the count, a manual delivery clears it (R6.8)", async () => {
+    config = { ...config, dailyCheckTime: "12:00" };
+    const download = vi.fn();
+    const upload = vi.fn(async () => {});
+    const daemon = await createDaemon(config, {
+      logger: silent(),
+      notify: vi.fn(async () => {}),
+      download: download as never,
+      upload,
+    });
+    const { DownloadLaunchError } = await import("../fanfic/index.js");
+    download.mockRejectedValueOnce(new DownloadLaunchError("fanficfare", new Error("ENOENT")));
+    const delivery = await daemon.pipeline.deliverUpdate(
+      { workId: "1", url: URL1, fromChapters: 12, toChapters: 14 },
+      vi.fn(async () => {}),
+    );
+    expect(delivery.kind).toBe("failed");
+    await vi.waitFor(async () => expect((await readState()).gaveUp).toEqual({ "1": 14 }));
+
+    download.mockResolvedValueOnce({ filePath: join(root, "x.epub"), title: "Title", meta: undefined });
+    await daemon.pipeline.handle(URL1, vi.fn(async () => {}));
+    expect(upload).toHaveBeenCalledTimes(1);
+    await vi.waitFor(async () => expect((await readState()).gaveUp).toEqual({}));
+    daemon.stop();
+  });
+});
