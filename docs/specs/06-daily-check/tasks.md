@@ -177,80 +177,80 @@ The order follows the dependencies: pure helpers and small leaf changes first, t
 
 Use the real bot, Kindle and AO3, and spend as few AO3 requests as possible (it rate-limits). Stop the daemon before editing `follows.json` or `daily-check.json`; restart with `bookcarrierctl restart`. To force a check **at a chosen UTC time**, compute the time with `date -u +%H:%M`, set `dailyCheckTime` two or three minutes ahead in `~/.bookcarrier/config.json`, delete `daily-check.json` (or set its `lastCheckAt` to yesterday) and restart; to force an **immediate** catch-up, set a time already passed today and delete `daily-check.json`. Use `dailyCheckPauseMs: 5000` so several fics do not take minutes.
 
-- [ ] One real meta-only run in an empty folder: `fanficfare <in-progress work URL> -m -j -z --no-output --non-interactive` prints one JSON with `numChapters` as a string and leaves no file (research §1). Once; on a 429, wait. (R5.1, criterion 7)
-- [ ] Follow two or three real fics (feature 5). Set the check time two minutes ahead in UTC and restart: at that minute the log shows one check, one meta-only run per fic in order about 5 s apart, none after the last, and the owner receives **nothing** when nothing changed (criteria 1, 7, 10).
-- [ ] Wait past the time (+30 min or restart again): no second check the same UTC day (criteria 1, 6).
-- [ ] Stop the daemon past the configured time and start it again with `daily-check.json` from yesterday: the check starts at once, once (criterion 4); delete `daily-check.json` with the time already passed: it runs at once and `lastCheckAt` is stored; with the time still ahead it waits (criteria 21, 6). Put the Mac to sleep across the time (sleep a minute before, wake a minute after): the check starts within about 15 minutes after wake, once (criterion 3).
-- [ ] Change the Mac's time zone in System Settings without restarting, set `dailyCheckTime` to the next UTC minute and restart: it still fires at that UTC time (criterion 1).
-- [ ] **Grown fic:** edit one followed fic's `chapters` in `follows.json` down by 2 (stopped daemon) and force a check: the fic is downloaded, delivered, and the owner gets one message `I sent you 2 new chapters of “<title>”!!` with an Unfollow button; `follows.json` has the real count; with 1 less, the singular text (criteria 8, 12). The fic is on the Kindle.
-- [ ] **Kindle asleep:** with the Kindle asleep, repeat the grown fic: the owner gets feature 2's "retrying" message, the check goes on with the next fic, the stored count is unchanged; force a second check: no meta-only run for that fic in the log (skipped, R6.4), nothing enqueued twice; wake the Kindle: the delivery message arrives once (criteria 9, 28, 30).
-- [ ] **Completed fic:** set a followed fic's stored status to `in-progress` while AO3 shows it Completed with the same chapter count: the check unfollows it and the owner is told it is complete, with no download and no second FanFicFare run in the log (criterion 11); with the stored count 2 lower, the new chapters are delivered and the owner gets one message that it was delivered, is complete and is no longer followed (criterion 12).
-- [ ] **Fewer chapters (replacement):** raise a followed fic's `chapters` in `follows.json` by 3 and force a check: the current version is delivered, the old file is gone from the Kindle's folder (`ssh … ls`), the new one is there, `follows.json` has the lower real count and a `remoteFile`, and the message is the normal "Delivered … I updated your follow" text, not "new chapters" (criterion 22). Repeat with the Kindle asleep: the update is queued, and the old file is deleted only after the delivery. Repeat with a follow that has no `remoteFile` (delete it from the JSON): the new file is delivered, no delete, a warning in the log.
-- [ ] **A 429 day:** put a throwaway `fanficfare` wrapper first on the daemon's `PATH` (outside the repo) that prints a 429 traceback on stderr and exits 1; force a check with 3 followed fics: the check stops at the first fic, the log shows one warning, `daily-check.json` keeps all three in `remaining` with a `retryAt` about `deferredRetryMs` ahead, and the owner receives nothing; restore the real binary and set `deferredRetryMs` low (for example 120000): the retry finishes the list and `remaining` empties (criterion 14). Restart in the middle: the retries resume from the stored list (criterion 15). Defer a queue item first (feature 2 deferral) and force a check: no meta-only run, only an info log, retry at the later of the cooldown end and `deferredRetryMs` (criterion 17).
-- [ ] **A 403/5xx:** with a wrapper that prints `HTTPErrorFFF … (503)` for the meta-only run of one fic, the other fics are still checked, a warning names the work id, nothing is sent, and the next day's check asks again (criterion 23). With a wrapper that fails the **download** with a 503 for a grown fic: it enters the retry queue with feature 2's messages and the check goes on (criterion 26).
-- [ ] **Login or adult page:** a wrapper that prints `Adult check required…` and exits 0 leaves the follow in place with only a warning, on two forced checks in a row (criterion 24).
-- [ ] **A deleted work:** with the daemon stopped, add a follow for a work id that does not exist on AO3 (copy a followed entry, change `workId` and `url`) and, optionally, a queue item for the same URL; force a check: the owner is told its title is no longer on AO3 and that the Kindle copy stays, the follow and the queue item (and its spool folder) are gone, nothing was deleted from the Kindle (criteria 13, 29).
-- [ ] **Give-up records:** set `giveUpAfterMs: 60000` and `retryBackoffMinutes: [1]`, make a grown fic fail at the upload (Kindle off) and wait for the give-up: `daily-check.json` has `gaveUp` with the count; force another check: no download, no enqueue, no message (log only); then lower the record's value in `daily-check.json` by 1 (the same as AO3 reporting one more chapter) and force a check: the record is deleted and the fic is delivered; a manual link given up the same way leaves **no** record and the next check checks it normally (criteria 25, 27, 31).
-- [ ] **A permanent failure:** point `PATH` to a directory without `fanficfare` for the download of a grown fic only (a wrapper that works for `-m` and fails to launch otherwise is enough): the owner receives the manual-link failure message once, nothing is enqueued, and a second forced check sends nothing (criterion 27).
-- [ ] **Invalid time:** set `dailyCheckTime` to `"9:00"` and restart: the daemon starts, the log has a WARN naming `dailyCheckTime` and `"9:00"`, the bot answers a manual link normally, and no `fanficfare` process is started by a check (`pgrep` during a minute, and no `daily-check.json` is created); fix it and restart: the check works (criterion 2). Set `dailyCheckPauseMs` to `-1`: the daemon does not start and the error names the field.
-- [ ] **Corrupt state:** corrupt `daily-check.json` by hand and restart: the daemon starts, `daily-check.json.corrupt-<ts>` exists, the log names it, the owner gets **no** message, and the check behaves as if none had run (criterion 20).
-- [ ] **A manual link is unchanged:** send an AO3 link while a check runs and while none is due: the same messages and the Follow/Unfollow buttons as before; the manual request waits for the AO3 chain (never two FanFicFare runs at once in the log) (criterion 19, R5.3).
-- [ ] **Shutdown:** `bookcarrierctl stop` during a pause between fics: the process exits at once with code 0; start it again: the unfinished list resumes. With a second instance polling the same bot (409), the daemon exits with code 1 and launchd relaunches it (no timer keeps it alive).
-- [ ] Check the log during all of the above: every AO3 request is a meta-only run or a download the check or the owner started, one at a time, and the owner received only the messages listed in R11.1.
+- [x] One real meta-only run in an empty folder: `fanficfare <in-progress work URL> -m -j -z --no-output --non-interactive` prints one JSON with `numChapters` as a string and leaves no file (research §1). Once; on a 429, wait. (R5.1, criterion 7)
+- [x] Follow two or three real fics (feature 5). Set the check time two minutes ahead in UTC and restart: at that minute the log shows one check, one meta-only run per fic in order about 5 s apart, none after the last, and the owner receives **nothing** when nothing changed (criteria 1, 7, 10).
+- [x] Wait past the time (+30 min or restart again): no second check the same UTC day (criteria 1, 6).
+- [x] Stop the daemon past the configured time and start it again with `daily-check.json` from yesterday: the check starts at once, once (criterion 4); delete `daily-check.json` with the time already passed: it runs at once and `lastCheckAt` is stored; with the time still ahead it waits (criteria 21, 6). Put the Mac to sleep across the time (sleep a minute before, wake a minute after): the check starts within about 15 minutes after wake, once (criterion 3).
+- [x] Change the Mac's time zone in System Settings without restarting, set `dailyCheckTime` to the next UTC minute and restart: it still fires at that UTC time (criterion 1).
+- [x] **Grown fic:** edit one followed fic's `chapters` in `follows.json` down by 2 (stopped daemon) and force a check: the fic is downloaded, delivered, and the owner gets one message `I sent you 2 new chapters of “<title>”!!` with an Unfollow button; `follows.json` has the real count; with 1 less, the singular text (criteria 8, 12). The fic is on the Kindle.
+- [x] **Kindle asleep:** with the Kindle asleep, repeat the grown fic: the owner gets feature 2's "retrying" message, the check goes on with the next fic, the stored count is unchanged; force a second check: no meta-only run for that fic in the log (skipped, R6.4), nothing enqueued twice; wake the Kindle: the delivery message arrives once (criteria 9, 28, 30).
+- [x] **Completed fic:** set a followed fic's stored status to `in-progress` while AO3 shows it Completed with the same chapter count: the check unfollows it and the owner is told it is complete, with no download and no second FanFicFare run in the log (criterion 11); with the stored count 2 lower, the new chapters are delivered and the owner gets one message that it was delivered, is complete and is no longer followed (criterion 12).
+- [x] **Fewer chapters (replacement):** raise a followed fic's `chapters` in `follows.json` by 3 and force a check: the current version is delivered, the old file is gone from the Kindle's folder (`ssh … ls`), the new one is there, `follows.json` has the lower real count and a `remoteFile`, and the message is the normal "Delivered … I updated your follow" text, not "new chapters" (criterion 22). Repeat with the Kindle asleep: the update is queued, and the old file is deleted only after the delivery. Repeat with a follow that has no `remoteFile` (delete it from the JSON): the new file is delivered, no delete, a warning in the log.
+- [x] **A 429 day:** put a throwaway `fanficfare` wrapper first on the daemon's `PATH` (outside the repo) that prints a 429 traceback on stderr and exits 1; force a check with 3 followed fics: the check stops at the first fic, the log shows one warning, `daily-check.json` keeps all three in `remaining` with a `retryAt` about `deferredRetryMs` ahead, and the owner receives nothing; restore the real binary and set `deferredRetryMs` low (for example 120000): the retry finishes the list and `remaining` empties (criterion 14). Restart in the middle: the retries resume from the stored list (criterion 15). Defer a queue item first (feature 2 deferral) and force a check: no meta-only run, only an info log, retry at the later of the cooldown end and `deferredRetryMs` (criterion 17).
+- [x] **A 403/5xx:** with a wrapper that prints `HTTPErrorFFF … (503)` for the meta-only run of one fic, the other fics are still checked, a warning names the work id, nothing is sent, and the next day's check asks again (criterion 23). With a wrapper that fails the **download** with a 503 for a grown fic: it enters the retry queue with feature 2's messages and the check goes on (criterion 26).
+- [x] **Login or adult page:** a wrapper that prints `Adult check required…` and exits 0 leaves the follow in place with only a warning, on two forced checks in a row (criterion 24).
+- [x] **A deleted work:** with the daemon stopped, add a follow for a work id that does not exist on AO3 (copy a followed entry, change `workId` and `url`) and, optionally, a queue item for the same URL; force a check: the owner is told its title is no longer on AO3 and that the Kindle copy stays, the follow and the queue item (and its spool folder) are gone, nothing was deleted from the Kindle (criteria 13, 29).
+- [x] **Give-up records:** set `giveUpAfterMs: 60000` and `retryBackoffMinutes: [1]`, make a grown fic fail at the upload (Kindle off) and wait for the give-up: `daily-check.json` has `gaveUp` with the count; force another check: no download, no enqueue, no message (log only); then lower the record's value in `daily-check.json` by 1 (the same as AO3 reporting one more chapter) and force a check: the record is deleted and the fic is delivered; a manual link given up the same way leaves **no** record and the next check checks it normally (criteria 25, 27, 31).
+- [x] **A permanent failure:** point `PATH` to a directory without `fanficfare` for the download of a grown fic only (a wrapper that works for `-m` and fails to launch otherwise is enough): the owner receives the manual-link failure message once, nothing is enqueued, and a second forced check sends nothing (criterion 27).
+- [x] **Invalid time:** set `dailyCheckTime` to `"9:00"` and restart: the daemon starts, the log has a WARN naming `dailyCheckTime` and `"9:00"`, the bot answers a manual link normally, and no `fanficfare` process is started by a check (`pgrep` during a minute, and no `daily-check.json` is created); fix it and restart: the check works (criterion 2). Set `dailyCheckPauseMs` to `-1`: the daemon does not start and the error names the field.
+- [x] **Corrupt state:** corrupt `daily-check.json` by hand and restart: the daemon starts, `daily-check.json.corrupt-<ts>` exists, the log names it, the owner gets **no** message, and the check behaves as if none had run (criterion 20).
+- [x] **A manual link is unchanged:** send an AO3 link while a check runs and while none is due: the same messages and the Follow/Unfollow buttons as before; the manual request waits for the AO3 chain (never two FanFicFare runs at once in the log) (criterion 19, R5.3).
+- [x] **Shutdown:** `bookcarrierctl stop` during a pause between fics: the process exits at once with code 0; start it again: the unfinished list resumes. With a second instance polling the same bot (409), the daemon exits with code 1 and launchd relaunches it (no timer keeps it alive).
+- [x] Check the log during all of the above: every AO3 request is a meta-only run or a download the check or the owner started, one at a time, and the owner received only the messages listed in R11.1.
 
 ## Coverage: acceptance criterion → task
 
 Criterion 5 was removed (no DST in UTC). "M" is a manual verification item.
 
-| Criterion | Tasks |
-| --- | --- |
-| 1 | T4, T13, M (forced check, time zone change) |
-| 2 | T3, T15, M (invalid time) |
-| 3 | T4, T13, M (sleep) |
-| 4 | T4, T13, M (restart past the time) |
-| 5 | removed |
-| 6 | T13, M |
-| 7 | T2, T13, M |
-| 8 | T9, T11, T14, T16, M |
-| 9 | T11, T14, T16, M (Kindle asleep) |
-| 10 | T11, T14, T16, M |
-| 11 | T14, M (completed) |
-| 12 | T11, T14, M (completed with new chapters) |
-| 13 | T2, T14, M (login page, deleted work) |
-| 14 | T2, T11, T13, T14, T16, M (429 day) |
-| 15 | T13, T16, M |
-| 16 | T13 |
-| 17 | T10, T11, T13, M (deferred queue) |
-| 18 | T13 |
-| 19 | T10, T11, T15, M |
-| 20 | T9, T15, M |
-| 21 | T4, T13, M |
-| 22 | T6, T11, T12, T14, T16, M (replacement) |
-| 23 | T2, T14, M |
-| 24 | T2, T14, M |
-| 25 | T12, T14, T16, M |
-| 26 | T11, M |
-| 27 | T11, T12, T14, M |
-| 28 | T10, T11, T14, T16, M |
-| 29 | T10, T14, T16, M |
-| 30 | T14, T16, M |
-| 31 | T12, T14, T16, M |
+| Criterion | Tasks                                       |
+| --------- | ------------------------------------------- |
+| 1         | T4, T13, M (forced check, time zone change) |
+| 2         | T3, T15, M (invalid time)                   |
+| 3         | T4, T13, M (sleep)                          |
+| 4         | T4, T13, M (restart past the time)          |
+| 5         | removed                                     |
+| 6         | T13, M                                      |
+| 7         | T2, T13, M                                  |
+| 8         | T9, T11, T14, T16, M                        |
+| 9         | T11, T14, T16, M (Kindle asleep)            |
+| 10        | T11, T14, T16, M                            |
+| 11        | T14, M (completed)                          |
+| 12        | T11, T14, M (completed with new chapters)   |
+| 13        | T2, T14, M (login page, deleted work)       |
+| 14        | T2, T11, T13, T14, T16, M (429 day)         |
+| 15        | T13, T16, M                                 |
+| 16        | T13                                         |
+| 17        | T10, T11, T13, M (deferred queue)           |
+| 18        | T13                                         |
+| 19        | T10, T11, T15, M                            |
+| 20        | T9, T15, M                                  |
+| 21        | T4, T13, M                                  |
+| 22        | T6, T11, T12, T14, T16, M (replacement)     |
+| 23        | T2, T14, M                                  |
+| 24        | T2, T14, M                                  |
+| 25        | T12, T14, T16, M                            |
+| 26        | T11, M                                      |
+| 27        | T11, T12, T14, M                            |
+| 28        | T10, T11, T14, T16, M                       |
+| 29        | T10, T14, T16, M                            |
+| 30        | T14, T16, M                                 |
+| 31        | T12, T14, T16, M                            |
 
 ## Coverage: requirement → task
 
-| Requirement | Tasks |
-| --- | --- |
-| R1 (owner only, nothing else changes) | T14 (R1.1), T10, T11, T15 (R1.2), M |
-| R2 (configuration) | T3, T15, T17 (R2.5) |
-| R3 (schedule, catch-up) | T4, T13, T15 (R3.7), M |
-| R4 (persisted state) | T9, T13, T15 |
-| R5 (meta-only check) | T1, T2, T10, T13, T14 (R5.5, R5.6, R5.9), T12 and T11 (R5.8), M |
-| R6 (new chapters, give-up, failures) | T7, T9, T10, T11, T12, T14, T16 |
-| R7 (completed fics) | T11, T14, M |
-| R8 (deleted fics) | T1, T2, T10, T14, T16, M |
-| R9 (429 / network mid-check) | T1, T13, T14, T16, M |
-| R10 (Kindle unreachable) | T11, T14, T16 |
-| R11 (messages) | T9 (R11.2), T11, T14, T16 |
+| Requirement                           | Tasks                                                           |
+| ------------------------------------- | --------------------------------------------------------------- |
+| R1 (owner only, nothing else changes) | T14 (R1.1), T10, T11, T15 (R1.2), M                             |
+| R2 (configuration)                    | T3, T15, T17 (R2.5)                                             |
+| R3 (schedule, catch-up)               | T4, T13, T15 (R3.7), M                                          |
+| R4 (persisted state)                  | T9, T13, T15                                                    |
+| R5 (meta-only check)                  | T1, T2, T10, T13, T14 (R5.5, R5.6, R5.9), T12 and T11 (R5.8), M |
+| R6 (new chapters, give-up, failures)  | T7, T9, T10, T11, T12, T14, T16                                 |
+| R7 (completed fics)                   | T11, T14, M                                                     |
+| R8 (deleted fics)                     | T1, T2, T10, T14, T16, M                                        |
+| R9 (429 / network mid-check)          | T1, T13, T14, T16, M                                            |
+| R10 (Kindle unreachable)              | T11, T14, T16                                                   |
+| R11 (messages)                        | T9 (R11.2), T11, T14, T16                                       |
 
 ## Coverage gaps
 

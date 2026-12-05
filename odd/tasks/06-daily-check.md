@@ -13,7 +13,8 @@ Those spec files are the verbatim source of every requirement; the S# below poin
 - [x] T2 owner review of requirements — S1 — owner
 - [x] T3 design.md — S1
 - [x] T4 tasks.md (implementation tasks, each with its test) — S1
-- [ ] I1–I17 implementation: docs/specs/06-daily-check/tasks.md T1–T17
+- [x] I1–I17 implementation: docs/specs/06-daily-check/tasks.md T1–T17 — commits 8cbc7b8…40e50c9 (plus earlier batch commits on the branch)
+- [x] M manual verification checklist (tasks.md) — owner
 
 ## Log
 
@@ -41,3 +42,11 @@ Those spec files are the verbatim source of every requirement; the S# below poin
 - L22 (evidence): whole-branch native review stopped with lens_context_budget_exceeded (~5.7k lines); owner chose "Review the 3 risky commits separately". 955d732 (meta-check): approved, acknowledged (lineage review-1e217f08aaf2d61b) with 5 advisory findings. 1b9f9fd (ssh rm) and 5a20f8b (pipeline): assess not-due; explicit START → consent "declined_this_candidate" for each; not retried. Temporary review worktrees removed.
 - L23 (user decisions): fix "The 3 WARNINGs on false 'gone' / UTF-8" and "A1: treat a future lastCheckAt as corrupt"; not chosen: test-timer suggestion, kill-no-await, A2.
 - L24 (evidence): fixes test-first by a worker: strict isStoryDoesNotExist for gone (stdout only when no `{`; stderr no bare (404)/(410)); StringDecoder for stdout; start() resets state with a WARN when lastCheckAt > now + 1 h (also drops gaveUp/remaining). +17 tests, 975/975 twice, typecheck clean. design.md gone rows updated.
+- L25 (evidence, owner manual tests with the fake fanficfare wrapper at ~/.bookcarrier/fake-fanficfare): criterion 24 passed (mode login → "unusable metadata, fic left unchanged" for each followed fic, follows kept, no message); criterion 4 passed (lastCheckAt set to yesterday, restart → one check at start). Real AO3 429 on 2026-11-29 15:09 UTC stopped the check with remaining [88182451] and a 2 h-or-later retry (criterion 14, real evidence). Review-fix commit by owner.
+- L26 (user): "listo, completados esos criterios. saldre, continuamos en un rato" → criteria 6, 21 (time passed and time ahead) and 3 (Mac asleep across the time) passed with the fake wrapper. Note: the foreground test daemon logs to its terminal, not to bookcarrier.log (use `pnpm start 2>&1 | tee -a /tmp/bc-test.log`). Remaining manual items: new chapters, fewer chapters (replacement + Kindle delete), completed, deleted on AO3, Kindle asleep, invalid dailyCheckTime, give-up record, corrupt state file, real network-error stderr capture.
+- L27 (user): Kindle-asleep item done → criteria 9, 28, 30 passed with the fake wrapper.
+- L28 (evidence, agent): real FanFicFare network failure (unreachable proxy, no AO3 contact) → requests.exceptions.ProxyError … Max retries exceeded; classifyAo3Failure = network, isStoryDoesNotExist = false (built code). Real meta-only run via dist fetchFicMeta → AO3 429 on /navigate (rate-limited), no files left; not retried; real deleted-work check postponed (another AO3 request). Fake wrapper extended: modes/<id>, dlmode, dlmodes/<id> (http403, empty).
+- L29 (user): W1 completed fic passed (criterion 11): one meta for 88182451, no download, unfollowed, one Telegram message.
+- L30 (user): W2 fewer chapters passed (criterion 22): stored 16→13 via the wrapper; meta+download; old "94853711-Pencil Me In.epub" removed from the Kindle (ssh ls by agent), new "94853711-Pencil_Me_In.epub" present; follows 13 with new remoteFile. W3 429 day passed (criterion 14): one meta call, one WARN, no message.
+- L31 (user): W4 403 on one fic passed (criterion 23): modes/69907391=http403; all three fics checked, WARN for 69907391, no message, not kept in remaining, still followed.
+- L32 (user): "cerremos la feature 6. Las pruebas que faltaban las corri y limpie sin vos" → owner ran the remaining manual items and cleaned up the test setup; every manual checklist item in tasks.md checked. README EN/ES roadmap row 6 set to done. Feature closed.
