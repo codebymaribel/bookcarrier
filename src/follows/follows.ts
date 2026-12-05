@@ -18,6 +18,8 @@ export type FollowResult = { kind: "followed" | "already"; fic: FollowedFic } | 
 export type UnfollowResult = { kind: "unfollowed"; title: string } | { kind: "not-followed" };
 
 export type Follows = {
+  /** Snapshot of the followed fics, in file order (feature 6, R5.1). */
+  list(): readonly FollowedFic[];
   onDelivered(meta: FicMeta | undefined): Promise<DeliveryOutcome>;
   follow(workId: string): Promise<FollowResult>;
   unfollow(workId: string): Promise<UnfollowResult>;
@@ -32,6 +34,8 @@ export function emptyFollowsState(): FollowsState {
 
 const STATUSES: readonly FicStatus[] = ["in-progress", "completed", "unknown"];
 
+const isRemoteFile = (v: unknown): v is string => typeof v === "string" && v !== "" && !v.includes("/");
+
 function parseMeta(raw: unknown): FicMeta | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
@@ -40,7 +44,17 @@ function parseMeta(raw: unknown): FicMeta | undefined {
   if (typeof title !== "string" || typeof author !== "string") return undefined;
   if (typeof chapters !== "number" || !Number.isInteger(chapters) || chapters <= 0) return undefined;
   if (typeof status !== "string" || !STATUSES.includes(status as FicStatus)) return undefined;
-  return { workId, url, title, author, chapters, status: status as FicStatus };
+  const remoteFile = r["remoteFile"];
+  return {
+    workId,
+    url,
+    title,
+    author,
+    chapters,
+    status: status as FicStatus,
+    // An unusable value is dropped, the entry kept (R5.8).
+    ...(isRemoteFile(remoteFile) && { remoteFile }),
+  };
 }
 
 function parseFollowed(raw: unknown): FollowedFic | undefined {
@@ -108,6 +122,8 @@ export function createFollows(
   }
 
   return {
+    list: () => state.followed.map((fic) => ({ ...fic })),
+
     onDelivered(meta) {
       return mutate((current): { next?: FollowsState; result: DeliveryOutcome } => {
         if (meta === undefined) return { result: { kind: "none" } };
@@ -123,6 +139,9 @@ export function createFollows(
             status: meta.status,
             title: meta.title,
             updatedAt: now(),
+            ...((meta.remoteFile ?? existing.remoteFile) !== undefined && {
+              remoteFile: meta.remoteFile ?? existing.remoteFile,
+            }),
           };
           const followed = current.followed.map((f) => (f.workId === meta.workId ? updated : f));
           return { next: { ...current, followed }, result: { kind: "updated", chapters: meta.chapters } };

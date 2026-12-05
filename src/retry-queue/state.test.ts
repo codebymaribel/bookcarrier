@@ -162,3 +162,68 @@ describe("writeState (R2.1, R2.2)", () => {
     );
   });
 });
+
+describe("update fields and remoteFile (feature 6, R5.8, R6.7, R6.8)", () => {
+  const meta = {
+    workId: "1",
+    url: "https://archiveofourown.org/works/1",
+    title: "Title",
+    author: "A",
+    chapters: 12,
+    status: "in-progress",
+  } as const;
+  const update = { updateFrom: 12, updateTo: 14, replaces: "1-Title.epub" };
+
+  it("updateFrom, updateTo and replaces survive a write and a read", async () => {
+    const store = createStateStore(path);
+    const state: QueueState = { version: 1, items: [{ ...item("1"), ...update }] };
+    await store.write(state);
+    expect(await store.read()).toEqual({ state });
+  });
+
+  it("the three fields coexist with deferred and meta (with remoteFile), all intact", async () => {
+    const store = createStateStore(path);
+    const state: QueueState = {
+      version: 1,
+      items: [{ ...item("1"), ...update, deferred: true, meta: { ...meta, remoteFile: "1-Title.epub" } }],
+    };
+    await store.write(state);
+    expect(await store.read()).toEqual({ state });
+  });
+
+  it("a queue file written before the feature loads with the fields undefined, no corrupt backup", async () => {
+    await writeFile(path, JSON.stringify(stateWith("1")));
+    const result = await createStateStore(path).read();
+    expect(result.corruptBackup).toBeUndefined();
+    const [loaded] = result.state.items;
+    expect(loaded?.updateFrom).toBeUndefined();
+    expect(loaded?.updateTo).toBeUndefined();
+    expect(loaded?.replaces).toBeUndefined();
+    expect(await readdir(dir)).toEqual(["queue.json"]);
+  });
+
+  it.each([
+    ["updateFrom", [0, -1, 1.5, "3", null, Number.MAX_SAFE_INTEGER + 2]],
+    ["updateTo", [0, -1, 1.5, "3", null]],
+    ["replaces", ["", "a/b.epub", 5, null]],
+  ] as const)("an invalid %s is dropped and the item kept, no backup", async (field, values) => {
+    for (const value of values) {
+      const raw = { ...item("1"), ...update, [field]: value };
+      await writeFile(path, JSON.stringify({ version: 1, items: [raw, item("2")] }));
+      const result = await createStateStore(path).read();
+      expect(result.corruptBackup).toBeUndefined();
+      const { [field]: _dropped, ...expected } = { ...item("1"), ...update };
+      expect(result.state.items).toEqual([expected, item("2")]);
+    }
+    expect(await readdir(dir)).toEqual(["queue.json"]);
+  });
+
+  it("a meta with an invalid remoteFile keeps the meta and drops only remoteFile", async () => {
+    for (const bad of ["", "a/b", 7]) {
+      await writeFile(path, JSON.stringify({ version: 1, items: [{ ...item("1"), meta: { ...meta, remoteFile: bad } }] }));
+      const result = await createStateStore(path).read();
+      expect(result.corruptBackup).toBeUndefined();
+      expect(result.state.items[0]?.meta).toEqual(meta);
+    }
+  });
+});

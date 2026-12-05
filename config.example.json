@@ -23,5 +23,8 @@
   "giveUpAfterMs": 1800000,
   "retryBackoffMinutes": [1, 2, 4, 8, 15],
   "deferredRetryMs": 7200000,
-  "deferredGiveUpAfterMs": 86400000
+  "deferredGiveUpAfterMs": 86400000,
+  "dailyCheckTime": "12:00",
+  "dailyCheckPauseMs": 60000,
+  "dailyCheckStatePath": "~/.bookcarrier/daily-check.json"
 }

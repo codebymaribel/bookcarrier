@@ -33,6 +33,14 @@ export type QueueItem = {
    * hours instead of along the backoff ladder (rate-limit deferral, S1). Absent on ordinary items.
    */
   deferred?: boolean;
+  /**
+   * Daily-check update (feature 6): chapters the follow had when the update was requested, the count
+   * AO3 reported, and the file name of the previous EPUB on the Kindle to delete after the upload
+   * (R5.8). Absent on a manual link and in files written before the feature.
+   */
+  updateFrom?: number;
+  updateTo?: number;
+  replaces?: string;
 };
 
 /** The whole persisted file. `version` exists so a later format change can recognize old files. */
@@ -73,10 +81,27 @@ function isFicMeta(value: unknown): value is FicMeta {
   );
 }
 
-/** Drops a `meta` that is not a valid {@link FicMeta}; the item itself is kept (R2.5, R2.6). */
-function withValidMeta(item: QueueItem): QueueItem {
-  const { meta, ...rest } = item;
-  return meta !== undefined && isFicMeta(meta) ? item : rest;
+const isPositiveSafeInteger = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+const isFileName = (v: unknown): v is string => typeof v === "string" && v !== "" && !v.includes("/");
+
+/**
+ * Drops a `meta` that is not a valid {@link FicMeta} (R2.5, R2.6), an invalid `meta.remoteFile`, and
+ * invalid update fields (feature 6); the item itself is always kept.
+ */
+function sanitizeItem(item: QueueItem): QueueItem {
+  const { meta, updateFrom, updateTo, replaces, ...rest } = item;
+  let validMeta: FicMeta | undefined;
+  if (meta !== undefined && isFicMeta(meta)) {
+    const { remoteFile, ...metaRest } = meta;
+    validMeta = isFileName(remoteFile) ? meta : metaRest;
+  }
+  return {
+    ...rest,
+    ...(validMeta !== undefined && { meta: validMeta }),
+    ...(isPositiveSafeInteger(updateFrom) && { updateFrom }),
+    ...(isPositiveSafeInteger(updateTo) && { updateTo }),
+    ...(isFileName(replaces) && { replaces }),
+  };
 }
 
 function isQueueItem(value: unknown): value is QueueItem {
@@ -99,7 +124,7 @@ function isQueueItem(value: unknown): value is QueueItem {
 function parseState(raw: unknown): QueueState | undefined {
   if (!isRecord(raw) || raw["version"] !== 1 || !Array.isArray(raw["items"])) return undefined;
   if (!raw["items"].every(isQueueItem)) return undefined;
-  return { version: 1, items: raw["items"].map(withValidMeta) };
+  return { version: 1, items: raw["items"].map(sanitizeItem) };
 }
 
 /**

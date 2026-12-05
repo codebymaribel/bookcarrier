@@ -140,9 +140,30 @@ export function shellQuote(value: string): string {
  *   answer within `timeoutMs` (R4.7).
  */
 export async function existsOnKindle(remoteFilePath: string, target: SshTarget): Promise<boolean> {
+  const code = await runRemote(`test -e ${shellQuote(remoteFilePath)}`, target, [0, 1]);
+  return code === 0;
+}
+
+/**
+ * Deletes one file on the Kindle with `ssh … rm -f -- '<path>'` (feature 6, R5.8). Never `-r`, never
+ * an unquoted glob: the path is quoted like in {@link existsOnKindle}. `rm -f` exits 0 when the file
+ * is already gone. Resolves on exit 0.
+ *
+ * Rejects like {@link existsOnKindle}: {@link UploadConfigError} for an unusable key (nothing is
+ * launched) or a missing `ssh`; {@link UploadFailedError} for any other exit, a signal or a timeout.
+ */
+export async function removeFromKindle(remoteFilePath: string, target: SshTarget): Promise<void> {
+  await runRemote(`rm -f -- ${shellQuote(remoteFilePath)}`, target, [0]);
+}
+
+/**
+ * Runs one remote command over `ssh` and resolves with its exit code when it is in `okCodes`;
+ * everything else rejects as documented on {@link existsOnKindle}. Checks the key first (R4.4).
+ */
+async function runRemote(remoteCommand: string, target: SshTarget, okCodes: readonly number[]): Promise<number> {
   await assertKeyUsable(target.sshKeyPath);
 
-  return new Promise<boolean>((resolve, reject) => {
+  return new Promise<number>((resolve, reject) => {
     // Lowercase -p is ssh's port (R4.3); scp's is uppercase -P. The remote command is ONE argument,
     // already quoted: spawn uses no local shell, the quoting protects the Kindle's shell (R4.2).
     const child = spawn(
@@ -152,7 +173,7 @@ export async function existsOnKindle(remoteFilePath: string, target: SshTarget):
         String(target.port),
         ...commonSshArgs(target),
         `${target.kindleUser}@${target.kindleHost}`,
-        `test -e ${shellQuote(remoteFilePath)}`,
+        remoteCommand,
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
     );
@@ -200,8 +221,7 @@ export async function existsOnKindle(remoteFilePath: string, target: SshTarget):
     );
 
     child.on("close", (code, signal) => {
-      if (code === 0) return finish(() => resolve(true));
-      if (code === 1) return finish(() => resolve(false));
+      if (code !== null && okCodes.includes(code)) return finish(() => resolve(code));
       const how = code === null ? `was killed by ${signal ?? "a signal"}` : `exited with code ${code}`;
       const summary = summarizeStderr(stderrTail, 2);
       finish(() =>

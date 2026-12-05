@@ -19,7 +19,8 @@ celular ──enviar archivo──▶ bot de Telegram ──▶ Bookcarrier ─�
 - Acepta un link a un work de AO3 compartido con el bot, incluso cuando el menú de compartir manda el título y la URL juntos (descarga el fic como EPUB con [FanFicFare](https://github.com/JimmXinu/FanFicFare), con el nombre `<id-del-work>-<título>.epub`, para que el nombre sea estable).
 - Acepta un documento enviado al bot como archivo (por defecto EPUB, MOBI o PDF, de hasta 20 MB) y lo copia a su carpeta en la Kindle (`/mnt/us/documents/books/` por defecto, no la carpeta de los fics). Si ya hay un archivo con ese nombre, pregunta si lo reemplaza.
 - Lo copia a la Kindle con `scp`.
-- En un fic de AO3 **en curso**, el mensaje de entrega trae un botón **Follow**: guarda el fic con la cantidad de capítulos entregados, para que la revisión diaria (feature 6) sepa desde qué capítulo mirar. **Unfollow** lo deja de seguir, y un fic seguido que se completa se deja de seguir solo. Esta feature no consulta AO3 por capítulos nuevos.
+- En un fic de AO3 **en curso**, el mensaje de entrega trae un botón **Follow**: guarda el fic con la cantidad de capítulos entregados, para que la revisión diaria (feature 6) sepa desde qué capítulo mirar. **Unfollow** lo deja de seguir, y un fic seguido que se completa se deja de seguir solo.
+- **Revisa una vez por día si tus fics seguidos tienen capítulos nuevos** y te los manda solo, con un mensaje por fic actualizado (ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones)).
 - Te avisa en el chat si se entregó o qué falló exactamente.
 - Si el fallo es transitorio (AO3 caído o limitando pedidos, el WiFi de la Kindle dormido), **guarda el pedido en una cola persistente y lo reintenta por su cuenta** durante hasta 30 minutos; si para entonces AO3 sigue limitando pedidos (`429`), guarda el pedido y lo vuelve a intentar cada 2 horas durante hasta 24 horas (ver [Cola de reintentos](#cola-de-reintentos)). Los documentos **no** se reintentan: si la Kindle no responde, volvés a mandar el archivo.
 
@@ -85,6 +86,9 @@ Después editalo:
 | `retryBackoffMinutes` | | `[1, 2, 4, 8, 15]` | Espera antes de cada reintento, en minutos. Una lista no vacía de enteros positivos. |
 | `deferredRetryMs` | | `7200000` | Cuando AO3 sigue respondiendo `429` pasado `giveUpAfterMs`, el pedido se guarda y se reintenta con esta frecuencia (2 h). Ver [Cola de reintentos](#cola-de-reintentos). |
 | `deferredGiveUpAfterMs` | | `86400000` | Un pedido diferido por el límite de AO3 se abandona cuando su próximo reintento caería más allá de este tiempo desde que se encoló por primera vez (24 h). |
+| `dailyCheckTime` | | `"12:00"` | Hora de la revisión diaria de actualizaciones, `"HH:MM"` (24 h), en **UTC**, no en la hora local de la Mac. El valor por defecto `"12:00"` UTC son las 09:00 en Argentina (UTC−3); para otra zona, sumá o restá su diferencia. Un valor inválido (por ejemplo `"9:00"` o `"24:00"`) **no** frena el demonio, a diferencia de los otros campos: deja un aviso en el log y desactiva solo la revisión diaria hasta que lo arregles y reinicies. Ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones). |
+| `dailyCheckPauseMs` | | `60000` | Pausa entre dos fics revisados en una misma corrida (1 min), para no golpear AO3 de golpe. Un entero no negativo. |
+| `dailyCheckStatePath` | | `~/.bookcarrier/daily-check.json` | Archivo de estado de la revisión diaria (cuándo empezó la última, fics que faltan revisar, fics en los que la cola se rindió). Un `~` inicial se expande. |
 
 Si falta un campo obligatorio o tiene un tipo equivocado, el demonio no arranca y el log dice cuál es el campo con problemas.
 
@@ -266,6 +270,29 @@ Para un documento (EPUB, MOBI, PDF, como archivo; el texto que lo acompaña se i
 
 El nombre en la Kindle es el del archivo, con los caracteres que la partición FAT32 de la Kindle rechaza (`\ / : * ? " < > |`) cambiados por `_`: `Dune: Messiah.epub` llega como `Dune_ Messiah.epub`. Los acentos se conservan (`Corazón.pdf`). La extensión se compara sin importar mayúsculas (`Report.PDF` se acepta).
 
+## Revisión diaria de actualizaciones
+
+Una vez por día el bot mira cada fic que seguís y, si alguno tiene capítulos nuevos, lo descarga y lo manda a la Kindle, sin que hagas nada.
+
+- **Cuándo:** todos los días a la hora `dailyCheckTime`, en **UTC** (por defecto `"12:00"`, que son las 09:00 en Argentina). Como máximo una revisión por día UTC.
+- **Recuperación:** si la Mac estaba dormida o el demonio apagado a esa hora, la revisión arranca apenas la Mac despierta o el demonio arranca (unos 15 minutos después de despertar, como mucho), una sola vez. Sin archivo de estado y con la hora ya pasada hoy, corre en el acto.
+- **Cómo:** a cada fic seguido se le piden solo los metadatos (sin capítulos, sin archivo), uno tras otro con `dailyCheckPauseMs` de pausa. El EPUB se descarga solo cuando AO3 muestra más capítulos de los que tenés. Ver [docs/fanficfare.md](docs/fanficfare.md).
+
+| Lo que encuentra la revisión | Qué pasa |
+|---|---|
+| Más capítulos | El fic se descarga y se entrega como cualquier otro, y recibís un mensaje con un botón **Unfollow**: `I sent you a new chapter of “Título”!!` o `I sent you 2 new chapters of “Título”!!`. |
+| Menos capítulos (raro) | Se entrega la versión actual y después se borra el archivo viejo de la Kindle. Recibís el mensaje normal `Delivered “Título” to your Kindle. I updated your follow: now 10 chapters.` |
+| El fic está completo, sin capítulos nuevos | Se deja de seguir: `“Título” is complete, so I'm no longer following it.` |
+| El fic está completo y tiene capítulos nuevos | Primero se entregan los capítulos; después un solo mensaje dice que se entregó, que está completo y que ya no se sigue. |
+| El fic se borró de AO3 | Se deja de seguir: `“Título” is no longer on AO3, so I'm no longer following it. The copy on your Kindle stays.` También se saca su pedido de la cola de reintentos. El archivo de la Kindle **se queda**. |
+| Nada cambió | Silencio. No recibís ningún mensaje. |
+| El fic ya está en la cola de reintentos | Ese día se saltea (sin pedido a AO3); lo vuelve a mirar la próxima revisión diaria. |
+| AO3 limita pedidos (`429`) o falla la red | La revisión se corta, no se te avisa nada y los fics que faltaban se reintentan cada 2 horas (`deferredRetryMs`) hasta terminar. Mientras algún pedido de la cola esté diferido, la revisión espera y reintenta más tarde. |
+| Un fic falla con otro error de AO3 (403, 5xx, una página de login) | Ese fic se saltea con un aviso en el log; se vuelve a pedir al día siguiente. |
+| La Kindle está apagada | La entrega entra en la cola de reintentos como siempre y la revisión sigue con el siguiente fic. |
+
+Si la cola de reintentos se rinde con una descarga que empezó la revisión (o falla de forma permanente en el primer intento), el bot recuerda esa cantidad de capítulos en `daily-check.json` y no reintenta ese fic hasta que AO3 muestre **más** capítulos que esos, o hasta que mandes su link vos. Un link que mandaste a mano y en el que la cola se rindió no se recuerda: la próxima revisión lo trata normalmente.
+
 ## Cola de reintentos
 
 Cada fallo se clasifica como **transitorio** o **permanente**:
@@ -303,6 +330,7 @@ Los dos límites se configuran (`deferredRetryMs`, `deferredGiveUpAfterMs`).
 4. `uploadToKindle` revisa primero la llave SSH (con el mismo criterio que usa SSH) y después ejecuta `scp`.
 5. Junto con el EPUB, `fanficfare` escribe `<nombre>.epub.json` (`--json-meta-file`). `parseFicMeta` lee de ahí la cantidad de capítulos publicados (`numChapters`) y el estado (`Completed` / `In-Progress`); no hace ningún pedido extra a AO3. Si el JSON falta o no sirve, el fic se entrega igual pero sin botón **Follow**. Con el fic entregado, `follows.onDelivered` decide si ofrece **Follow**, actualiza un fic seguido o lo deja de seguir (`follows.json`). Un pedido diferido por el límite de AO3 lee estos metadatos cuando por fin se descarga, así que ofrece **Follow** cuando se entrega.
 6. El bot responde. Si salió bien, el EPUB se borra del spool; ante un fallo transitorio el pedido entra en la cola de reintentos; ante uno permanente se informa el error y se borra el EPUB.
+7. Una vez por día (y como recuperación tras dormir o estar apagado) `daily-check` le pide a `fetchFicMeta` solo los metadatos de cada fic seguido (`fanficfare -m -j -z --no-output`), con `dailyCheckPauseMs` de pausa entre fics. Un fic cuyo `numChapters` creció pasa por el mismo pipeline y la misma cola de reintentos que un link que mandás (y, si el fic tiene menos capítulos, `removeFromKindle` borra el archivo viejo cuando se entregó el nuevo). Un `429` o un error de red corta la revisión y el resto se reintenta cada `deferredRetryMs`. La decisión "¿toca revisar?" se toma contra el reloj UTC, así que dormir no importa, y el estado vive en `daily-check.json`.
 
 Para un documento:
 
@@ -336,10 +364,16 @@ src/              una carpeta por contexto (bounded context); cada una expone un
     downloader.ts   wrapper del subproceso de FanFicFare
     fic-meta.ts     lee del archivo de metadatos de FanFicFare la cantidad de capítulos y el estado de un fic
     failure.ts      clasificación de fallos en transitorios y permanentes, detección del límite de AO3 (429)
+    meta-check.ts   corrida de FanFicFare solo de metadatos para la revisión diaria (sin capítulos ni archivo)
     messages.ts     todos los textos sobre fics, y su mapeo error → mensaje
   follows/        fics seguidos
     follows.ts      Follow, Unfollow, los últimos 10 fics entregados y el estado de follows.json
     messages.ts     todos los textos sobre seguir fics, y el aviso de archivo de seguidos corrupto
+  daily-check/    revisión diaria de actualizaciones de los fics seguidos
+    schedule.ts     "¿toca revisar?" contra el reloj UTC, con recuperación
+    state.ts        el archivo persistido daily-check.json (último inicio, fics pendientes, registros de rendición)
+    daily-check.ts  la revisión en sí: mira solo los metadatos de cada fic, de a uno
+    messages.ts     los textos de los "dejar de seguir" automáticos (completo, borrado)
   documents/      documentos enviados al bot como archivo
     flow.ts         el flujo de documentos (orquestación), incluida la pregunta Replace/Cancel
     document.ts     validación de documentos y sanitización del nombre de archivo
@@ -354,7 +388,7 @@ src/              una carpeta por contexto (bounded context); cada una expone un
     messages.ts     el aviso de archivo de cola corrupto
   kindle/         entrega a la Kindle
     uploader.ts     wrapper del subproceso de scp
-    ssh.ts          opciones SSH y chequeo de la llave compartidos por scp y ssh; chequeo de existencia en la Kindle
+    ssh.ts          opciones SSH y chequeo de la llave compartidos por scp y ssh; chequeo de existencia en la Kindle; removeFromKindle (borra un archivo reemplazado)
     messages.ts     el texto de problema de configuración de la Kindle
   shared/         config.ts (carga y valida ~/.bookcarrier/config.json), logger.ts,
                   json-file.ts (lectura/escritura atómica de un JSON con versión, compartida por la cola y los fics seguidos),
@@ -390,8 +424,9 @@ El proyecto se construye primero con especificaciones. Cada feature tiene su car
 | 3   | Enviar un documento como archivo (EPUB, MOBI, PDF)            | ✅ Hecha        |
 | 4   | Panel de control: `bookcarrierctl` + barra de menú (SwiftBar) | ✅ Hecha        |
 | 5   | Botón “Follow” y seguimiento de capítulos                     | ✅ Hecha        |
-| 6   | Revisión diaria de capítulos nuevos                           | Planeada        |
+| 6   | Revisión diaria de capítulos nuevos                           | ✅ Hecha        |
 | 7   | Comandos `/list`, `/drop`, `/status`                          | Planeada        |
+| 8   | Arreglar el formato del fic con Calibre (`ebook-convert`) antes de enviarlo | Planeada        |
 
 ## Limitaciones conocidas
 

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -262,5 +262,99 @@ describe("parseFollowsState", () => {
     ["followed not an array", { version: 1, followed: {}, recent: [] }],
   ])("rejects a malformed entry: %s", (_name, raw) => {
     expect(parseFollowsState(raw)).toBeUndefined();
+  });
+});
+
+describe("list (feature 6, R5.1)", () => {
+  it("returns the followed fics in file order, as a snapshot", async () => {
+    const follows = createFollows(realStore(), emptyFollowsState());
+    for (const id of ["3", "1", "2"]) {
+      await follows.onDelivered(meta(id));
+      await follows.follow(id);
+    }
+    const listed = follows.list();
+    expect(listed.map((f) => f.workId)).toEqual(["3", "1", "2"]);
+    (listed as unknown as unknown[]).pop();
+    expect(follows.list().map((f) => f.workId)).toEqual(["3", "1", "2"]);
+    await follows.unfollow("1");
+    expect(listed.map((f) => f.workId)).toEqual(["3", "1"]);
+    expect(follows.list().map((f) => f.workId)).toEqual(["3", "2"]);
+  });
+
+  it("is empty with nothing followed", () => {
+    expect(createFollows(fakeStore().store, emptyFollowsState()).list()).toEqual([]);
+  });
+});
+
+describe("lower chapter count (feature 6, R5.8, R6.2)", () => {
+  it("a followed in-progress fic delivered with fewer chapters stores the lower count → updated", async () => {
+    const follows = createFollows(realStore(), emptyFollowsState());
+    await follows.onDelivered(meta("1", { chapters: 10 }));
+    await follows.follow("1");
+    expect(await follows.onDelivered(meta("1", { chapters: 8 }))).toEqual({ kind: "updated", chapters: 8 });
+    expect((await persisted()).followed[0]?.chapters).toBe(8);
+    expect(follows.list()[0]?.chapters).toBe(8);
+  });
+});
+
+describe("remoteFile (feature 6, R5.8)", () => {
+  it("a delivery stores it; a later delivery without one keeps the old; a new one replaces it", async () => {
+    const follows = createFollows(realStore(), emptyFollowsState());
+    await follows.onDelivered(meta("1", { remoteFile: "1-a.epub" }));
+    await follows.follow("1");
+    expect(follows.list()[0]?.remoteFile).toBe("1-a.epub");
+    await follows.onDelivered(meta("1", { chapters: 4 }));
+    expect((await persisted()).followed[0]?.remoteFile).toBe("1-a.epub");
+    await follows.onDelivered(meta("1", { chapters: 5, remoteFile: "1-b.epub" }));
+    expect((await persisted()).followed[0]?.remoteFile).toBe("1-b.epub");
+    expect(follows.list()[0]?.remoteFile).toBe("1-b.epub");
+  });
+
+  it("a delivery sets it on a follow stored without one", async () => {
+    const follows = createFollows(realStore(), emptyFollowsState());
+    await follows.onDelivered(meta("1"));
+    await follows.follow("1");
+    expect(follows.list()[0]).not.toHaveProperty("remoteFile");
+    await follows.onDelivered(meta("1", { chapters: 4, remoteFile: "1-a.epub" }));
+    expect(follows.list()[0]?.remoteFile).toBe("1-a.epub");
+  });
+
+  it("recent entries carry it and follow() keeps it", async () => {
+    const follows = createFollows(realStore(), emptyFollowsState());
+    await follows.onDelivered(meta("1", { remoteFile: "1-a.epub" }));
+    expect((await persisted()).recent[0]?.remoteFile).toBe("1-a.epub");
+    const result = await follows.follow("1");
+    expect(result).toMatchObject({ kind: "followed", fic: { remoteFile: "1-a.epub" } });
+    expect((await persisted()).followed[0]?.remoteFile).toBe("1-a.epub");
+  });
+
+  it("a state with remoteFile round-trips through the file store", async () => {
+    const state = {
+      version: 1,
+      followed: [{ ...meta("1", { remoteFile: "1-a.epub" }), followedAt: 1, updatedAt: 2 }],
+      recent: [meta("2", { remoteFile: "2-b.epub" })],
+    };
+    expect(parseFollowsState(state)).toEqual(state);
+  });
+
+  it("a follows file written before this feature loads, with no corrupt backup", async () => {
+    const old = { version: 1, followed: [{ ...meta("1"), followedAt: 1, updatedAt: 2 }], recent: [meta("2")] };
+    await writeFile(path, JSON.stringify(old));
+    const result = await realStore().read();
+    expect(result.corruptBackup).toBeUndefined();
+    expect(result.state).toEqual(old);
+    expect(await readdir(dir)).toEqual(["follows.json"]);
+  });
+
+  it.each(["", "a/b.epub", 5, null])("an invalid remoteFile (%j) is dropped and the entry kept", (bad) => {
+    const state = {
+      version: 1,
+      followed: [{ ...meta("1"), remoteFile: bad, followedAt: 1, updatedAt: 2 }],
+      recent: [{ ...meta("2"), remoteFile: bad }],
+    };
+    const parsed = parseFollowsState(state);
+    expect(parsed?.followed).toEqual([{ ...meta("1"), followedAt: 1, updatedAt: 2 }]);
+    expect(parsed?.recent).toEqual([meta("2")]);
+    expect(parsed?.followed[0]).not.toHaveProperty("remoteFile");
   });
 });

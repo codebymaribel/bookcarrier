@@ -19,7 +19,8 @@ phone ──send file──▶ Telegram bot ──▶ Bookcarrier ──getFile�
 - Accepts an AO3 work link shared to the bot, even when the share menu sends the title and the URL together (Downloads the fic as an EPUB with [FanFicFare](https://github.com/JimmXinu/FanFicFare), named `<work-id>-<title>.epub` so the name is stable.).
 - Accepts a document sent to the bot as a file (EPUB, MOBI or PDF by default, up to 20 MB) and copies it to its folder on the Kindle (`/mnt/us/documents/books/` by default, not the fics' folder). If a file with that name is already there, it asks whether to replace it.
 - Copies it to the Kindle with `scp`.
-- On an **in-progress** AO3 fic, the delivery message has a **Follow** button: it stores the fic with the number of chapters delivered, so the daily check (feature 6) knows where to look from. **Unfollow** stops following it, and a followed fic that becomes complete is unfollowed on its own. This feature does not ask AO3 for new chapters.
+- On an **in-progress** AO3 fic, the delivery message has a **Follow** button: it stores the fic with the number of chapters delivered, so the daily check (feature 6) knows where to look from. **Unfollow** stops following it, and a followed fic that becomes complete is unfollowed on its own.
+- **Checks your followed fics for new chapters once a day** and sends you the new chapters on its own, with one message per updated fic (see [Daily update check](#daily-update-check)).
 - Tells you, in the chat, whether it was delivered or exactly what failed.
 - If the failure is transient (AO3 down or rate-limiting, the Kindle's Wi-Fi asleep), it **keeps the request in a persistent queue and retries it on its own** for up to 30 minutes; if AO3 is still rate-limiting (`429`) by then, it keeps the request and tries again every 2 hours for up to 24 hours (see [Retry queue](#retry-queue)). Documents are **not** retried: if the Kindle is unreachable, you send the file again.
 
@@ -83,6 +84,9 @@ Then edit it:
 | `retryBackoffMinutes`  |          | `[1, 2, 4, 8, 15]`                                                                                              | Wait before each retry, in minutes. A non-empty list of positive integers.                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `deferredRetryMs`      |          | `7200000`                                                                                                       | When AO3 keeps answering `429` past `giveUpAfterMs`, the request is kept and retried this often (2 h). See [Retry queue](#retry-queue).                                                                                                                                                                                                                                                                                                                                     |
 | `deferredGiveUpAfterMs` |          | `86400000`                                                                                                      | A request deferred by AO3's rate limit is abandoned once its next retry would land later than this after it was first enqueued (24 h).                                                                                                                                                                                                                                                                                                                                      |
+| `dailyCheckTime` | | `"12:00"` | Time of day of the daily update check, `"HH:MM"` (24 h), in **UTC**, not the Mac's local time. The default `"12:00"` UTC is 09:00 in Argentina (UTC−3); for another zone, add or subtract its offset. An invalid value (for example `"9:00"` or `"24:00"`) does **not** stop the daemon, unlike the other fields: it logs a warning and disables only the daily check until you fix it and restart. See [Daily update check](#daily-update-check). |
+| `dailyCheckPauseMs` | | `60000` | Pause between two fics checked in one run (1 min), so AO3 is not hit in a burst. A non-negative integer. |
+| `dailyCheckStatePath` | | `~/.bookcarrier/daily-check.json` | Daily check state file (when the last check started, fics still to check, fics the queue gave up on). A leading `~` is expanded. |
 
 If a required field is missing or has the wrong type, the daemon does not start and the log says which field is wrong.
 
@@ -262,6 +266,29 @@ For a document (EPUB, MOBI, PDF, as a file; the caption is ignored):
 
 The name on the Kindle is the file's name with the characters the Kindle's FAT32 partition rejects (`\ / : * ? " < > |`) turned into `_`: `Dune: Messiah.epub` arrives as `Dune_ Messiah.epub`. Accents are kept (`Corazón.pdf`). Extensions are matched ignoring case (`Report.PDF` is accepted).
 
+## Daily update check
+
+Once a day the bot looks at every fic you follow and, when one has new chapters, downloads it and sends it to the Kindle, without you doing anything.
+
+- **When:** every day at `dailyCheckTime`, in **UTC** (default `"12:00"`, which is 09:00 in Argentina). At most one check per UTC day.
+- **Catch-up:** if the Mac was asleep or the daemon was down at that time, the check starts as soon as the Mac wakes or the daemon starts (within about 15 minutes after waking), once. With no state file yet and the time already passed today, it runs at once.
+- **How:** each followed fic is asked for its metadata only (no chapters, no file), one after another with `dailyCheckPauseMs` between them. The EPUB is downloaded only when AO3 shows more chapters than the ones you have. See [docs/fanficfare.md](docs/fanficfare.md).
+
+| What the check finds | What happens |
+| --- | --- |
+| More chapters | The fic is downloaded and delivered like any other, and you get one message with an **Unfollow** button: `I sent you a new chapter of “Title”!!` or `I sent you 2 new chapters of “Title”!!`. |
+| Fewer chapters (rare) | The current version is delivered, then the old file is deleted from the Kindle. You get the normal `Delivered “Title” to your Kindle. I updated your follow: now 10 chapters.` message. |
+| The fic is complete, no new chapters | It is unfollowed: `“Title” is complete, so I'm no longer following it.` |
+| The fic is complete and has new chapters | The chapters are delivered first; then one message says it was delivered, is complete and is no longer followed. |
+| The fic was deleted from AO3 | It is unfollowed: `“Title” is no longer on AO3, so I'm no longer following it. The copy on your Kindle stays.` Its retry-queue item is removed too. The file on the Kindle is **kept**. |
+| Nothing changed | Silence. You get no message. |
+| The fic is already in the retry queue | It is skipped that day (no request to AO3); it is looked at again by the next daily check. |
+| AO3 rate-limits (`429`) or the network fails | The check stops, you are told nothing, and the fics not yet checked are retried every 2 hours (`deferredRetryMs`) until done. While any queued request is deferred, the check waits and tries again later. |
+| One fic fails with another AO3 error (403, 5xx, a login page) | That fic is skipped with a warning in the log; it is asked again the next day. |
+| The Kindle is off | The delivery goes into the retry queue as usual, and the check goes on with the next fic. |
+
+If a download the check started is given up by the retry queue (or fails permanently on its first try), the bot remembers that chapter count in `daily-check.json` and does not retry that fic until AO3 shows **more** chapters than that, or you send its link yourself. A link you sent by hand that was given up is not remembered: the next check treats it normally.
+
 ## Retry queue
 
 Every failure is classified as **transient** or **permanent**:
@@ -299,6 +326,7 @@ Both limits are configurable (`deferredRetryMs`, `deferredGiveUpAfterMs`).
 4. `uploadToKindle` checks the SSH key first (the same criterion SSH uses), then runs `scp`.
 5. Next to the EPUB, `fanficfare` writes `<name>.epub.json` (`--json-meta-file`). `parseFicMeta` reads the published chapter count (`numChapters`) and the status (`Completed` / `In-Progress`) from it, with no extra request to AO3. If the JSON is missing or unusable, the fic is still delivered, just without a **Follow** button. Once the fic is delivered, `follows.onDelivered` decides whether to offer **Follow**, update a followed fic or unfollow it (`follows.json`). A request deferred by AO3's rate limit reads this metadata once it is finally downloaded, so it offers **Follow** when it is delivered.
 6. The bot replies. On success the EPUB is deleted from the spool; on a transient failure the request goes into the retry queue; on a permanent one the error is reported and the EPUB deleted.
+7. Once a day (and as catch-up after sleep or downtime) `daily-check` asks `fetchFicMeta` for each followed fic's metadata only (`fanficfare -m -j -z --no-output`), pausing `dailyCheckPauseMs` between fics. A fic whose `numChapters` grew goes through the same pipeline and retry queue as a link you send (and, when the fic has fewer chapters, `removeFromKindle` deletes the old file after the new one is delivered). A `429` or a network error stops the check and the rest is retried every `deferredRetryMs`. The decision "is a check due?" is made against the UTC wall clock, so sleep does not matter, and the state lives in `daily-check.json`.
 
 For a document:
 
@@ -332,10 +360,16 @@ src/              one folder per bounded context; each exposes an index.ts, the 
     downloader.ts   FanFicFare subprocess wrapper
     fic-meta.ts     reads a fic's chapter count and status from FanFicFare's metadata file
     failure.ts      transient vs permanent failure classification, AO3 rate-limit (429) detection
+    meta-check.ts   metadata-only FanFicFare run for the daily check (no chapters, no file)
     messages.ts     every text about fics, and their error → message mapping
   follows/        followed fics
     follows.ts      Follow, Unfollow, the last 10 delivered fics and the follows.json state
     messages.ts     every text about following fics, and the corrupt-follows-file notice
+  daily-check/    daily update check of the followed fics
+    schedule.ts     "is a check due?" against the UTC wall clock, with catch-up
+    state.ts        the persisted check file daily-check.json (last start, fics left, give-up records)
+    daily-check.ts  the check itself: meta-only look at each fic, one at a time
+    messages.ts     the texts of the automatic unfollows (complete, deleted)
   documents/      documents sent to the bot as files
     flow.ts         the document flow (orchestration), including the Replace/Cancel question
     document.ts     document validation and file name sanitization
@@ -350,7 +384,7 @@ src/              one folder per bounded context; each exposes an index.ts, the 
     messages.ts     the corrupt-queue-file notice
   kindle/         delivery to the Kindle
     uploader.ts     scp subprocess wrapper
-    ssh.ts          SSH options and key check shared by scp and ssh; existence check on the Kindle
+    ssh.ts          SSH options and key check shared by scp and ssh; existence check on the Kindle; removeFromKindle (deletes a replaced file)
     messages.ts     the Kindle configuration-problem text
   shared/         config.ts (loads and validates ~/.bookcarrier/config.json), logger.ts,
                   json-file.ts (atomic, versioned JSON file read/write shared by the queue and the follows),
@@ -386,8 +420,9 @@ The project is built spec-first. Each feature has its own folder in [`docs/specs
 | 3   | Send a document as a file (EPUB, MOBI, PDF)           | ✅ Done      |
 | 4   | Control panel: `bookcarrierctl` + menu bar (SwiftBar) | ✅ Done      |
 | 5   | “Follow” button and chapter tracking                  | ✅ Done      |
-| 6   | Daily check for new chapters                          | Planned      |
+| 6   | Daily update check for new chapters                   | ✅ Done      |
 | 7   | `/list`, `/drop`, `/status` commands                  | Planned      |
+| 8   | Clean up the fic's formatting with Calibre (`ebook-convert`) before sending | Planned      |
 
 ## Known limitations
 

@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import {
+  createDailyCheck,
+  type DailyCheck,
+  emptyDailyCheckState,
+  parseDailyCheckState,
+  parseTimeOfDay,
+} from "../daily-check/index.js";
+import {
   createPipeline,
   downloadEpub,
+  fetchFicMeta,
   type Pipeline,
   type PipelineDeps,
   type Send,
@@ -23,7 +31,7 @@ import {
   type Queue,
   type Scheduler,
 } from "../retry-queue/index.js";
-import { uploadToKindle } from "../kindle/index.js";
+import { removeFromKindle, uploadToKindle } from "../kindle/index.js";
 
 export type Daemon = {
   queue: Queue;
@@ -31,9 +39,11 @@ export type Daemon = {
   follows: Follows;
   pipeline: Pipeline;
   scheduler: Scheduler;
-  /** Arms the retry timer and sends the startup notices. Call it once the bot can send messages. */
+  /** Feature 6: the daily update check; `undefined` when `dailyCheckTime` is invalid (R2.2). */
+  dailyCheck: DailyCheck | undefined;
+  /** Arms the retry timer, starts the daily check and sends the startup notices. Call it once the bot can send messages. */
   start(): void;
-  /** Cancels the retry timer (shutdown). */
+  /** Cancels the retry timer and the daily check's timers (shutdown). */
   stop(): void;
 };
 
@@ -43,6 +53,10 @@ export type DaemonOptions = {
   notify: Send;
   download?: PipelineDeps["download"];
   upload?: PipelineDeps["upload"];
+  /** Feature 6: the metadata-only FanFicFare run; defaults to the real one. */
+  fetchMeta?: NonNullable<PipelineDeps["fetchMeta"]>;
+  /** Feature 6, R5.8: deletes a replaced file from the Kindle; defaults to the real one. */
+  removeFromKindle?: NonNullable<PipelineDeps["removeFromKindle"]>;
 };
 
 /**
@@ -59,6 +73,8 @@ export type DaemonOptions = {
  */
 export async function createDaemon(config: ResolvedConfig, options: DaemonOptions): Promise<Daemon> {
   const { logger, notify } = options;
+  // R2.2: an invalid dailyCheckTime is a warning, never a reason not to start.
+  for (const warning of config.configWarnings) logger.warn(warning);
   const store = createStateStore(config.queuePath);
   const { state, corruptBackup } = await store.read();
   if (corruptBackup !== undefined) {
@@ -74,11 +90,25 @@ export async function createDaemon(config: ResolvedConfig, options: DaemonOption
   }
   const follows = createFollows(followsStore, followsState);
 
+  // Feature 6: no check (and no state file access) when the time is invalid. A corrupt state is
+  // only logged: the owner is not messaged (R4.2, criterion 20).
+  const dailyCheckStore =
+    config.dailyCheckTime === undefined
+      ? undefined
+      : createJsonFileStore(config.dailyCheckStatePath, parseDailyCheckState, emptyDailyCheckState);
+  const dailyCheckRead = await dailyCheckStore?.read();
+  if (dailyCheckRead?.corruptBackup !== undefined) {
+    logger.error("the daily check state file was unreadable; starting as if no check had run", {
+      corruptBackup: dailyCheckRead.corruptBackup,
+    });
+  }
+
   const spool = createSpool(config.spoolDir);
   const removed = await spool.reconcile(state.items);
   if (removed.length > 0) logger.info("removed orphan entries from the spool", { removed });
 
   let scheduler: Scheduler | undefined;
+  let dailyCheck: DailyCheck | undefined;
   const queue = createQueue({
     store,
     initial: state.items,
@@ -97,7 +127,28 @@ export async function createDaemon(config: ResolvedConfig, options: DaemonOption
     newId: randomUUID,
     logger,
     follows,
+    fetchMeta: options.fetchMeta ?? fetchFicMeta,
+    removeFromKindle: options.removeFromKindle ?? removeFromKindle,
+    updates: {
+      gaveUp: (event) => dailyCheck?.onUpdateGaveUp(event),
+      deliveredManually: (workId) => dailyCheck?.onManualDelivery(workId),
+    },
   });
+
+  if (config.dailyCheckTime !== undefined && dailyCheckStore !== undefined && dailyCheckRead !== undefined) {
+    dailyCheck = createDailyCheck({
+      follows,
+      pipeline,
+      notify,
+      store: dailyCheckStore,
+      initial: dailyCheckRead.state,
+      time: parseTimeOfDay(config.dailyCheckTime),
+      pauseMs: config.dailyCheckPauseMs,
+      retryMs: config.deferredRetryMs,
+      logger,
+    });
+  }
+  const check = dailyCheck;
 
   scheduler = createScheduler({
     items: () => queue.items(),
@@ -111,6 +162,7 @@ export async function createDaemon(config: ResolvedConfig, options: DaemonOption
     follows,
     pipeline,
     scheduler: timer,
+    dailyCheck: check,
     start() {
       logger.info("retry queue restored", { items: state.items.length });
       if (corruptBackup !== undefined) {
@@ -124,8 +176,13 @@ export async function createDaemon(config: ResolvedConfig, options: DaemonOption
         });
       }
       timer.reschedule();
+      if (check === undefined) logger.info("daily check disabled (dailyCheckTime is not valid)");
+      check?.start();
     },
-    stop: () => timer.stop(),
+    stop: () => {
+      timer.stop();
+      check?.stop();
+    },
   };
 }
 

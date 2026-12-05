@@ -12,6 +12,11 @@ export type FicMeta = {
   /** Published chapters, a positive integer. */
   chapters: number;
   status: FicStatus;
+  /**
+   * File name of the EPUB as delivered to the Kindle (basename of the downloaded file), set by the
+   * downloader; never read from FanFicFare's JSON. Absent in data written before feature 6 (R5.8).
+   */
+  remoteFile?: string;
 };
 
 /** The parts of the request the bot already knows, independent of FanFicFare's JSON. */

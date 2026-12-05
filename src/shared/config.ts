@@ -23,6 +23,12 @@ export type Config = {
   queuePath?: string;
   /** Follow state file (feature 5, R7.1). `~` is expanded. */
   followsPath?: string;
+  /** Daily update check (feature 6, R2.1): "HH:MM" in UTC. Invalid → warning, check disabled (R2.2). */
+  dailyCheckTime?: string;
+  /** Pause between two fics checked in one run, in ms; 0 allowed (R2.3). */
+  dailyCheckPauseMs?: number;
+  /** Daily check state file (R2.4). `~` is expanded. */
+  dailyCheckStatePath?: string;
   /** Directory where downloaded EPUBs wait for delivery; never the system temp dir. */
   spoolDir?: string;
   /** Give up on a queued request this long after it was first enqueued. */
@@ -43,7 +49,11 @@ export type Config = {
 };
 
 /** Config with optional fields already resolved: what the rest of the daemon uses. */
-export type ResolvedConfig = Omit<Required<Config>, "documentFolders"> & {
+export type ResolvedConfig = Omit<Required<Config>, "documentFolders" | "dailyCheckTime"> & {
+  /** Valid "HH:MM" (UTC), or `undefined` when the configured value was invalid (R2.2). */
+  dailyCheckTime: string | undefined;
+  /** Non-fatal config problems; the daemon logs each at WARN. `parseConfig` stays pure. */
+  configWarnings: readonly string[];
   /**
    * Extension → folder, always ending in "/". A Map, not a plain object, so a lookup like
    * `x.constructor` never hits `Object.prototype` (design.md).
@@ -66,6 +76,11 @@ export const CONFIG_DEFAULTS = {
   retryBackoffMinutes: [1, 2, 4, 8, 15],
   deferredRetryMs: 7_200_000,
   deferredGiveUpAfterMs: 86_400_000,
+  dailyCheckTime: "12:00",
+  dailyCheckPauseMs: 60_000,
+  dailyCheckStatePath: join(homedir(), ".bookcarrier", "daily-check.json"),
+  /** A config with nothing to warn about. */
+  configWarnings: [] as readonly string[],
   /** The default formats and their folder (R8.1, R8.2). Never mutated: parseConfig copies it. */
   documentFolders: new Map([
     ["epub", DEFAULT_DOCUMENTS_FOLDER],
@@ -74,7 +89,7 @@ export const CONFIG_DEFAULTS = {
   ]) as ReadonlyMap<string, string>,
 } as const satisfies Required<Pick<Config, Exclude<OptionalKey, "retryBackoffMinutes">>> &
   Pick<Config, "retryBackoffMinutes"> &
-  Pick<ResolvedConfig, "documentFolders">;
+  Pick<ResolvedConfig, "documentFolders" | "configWarnings">;
 
 type OptionalKey =
   | "downloadTimeoutMs"
@@ -88,7 +103,10 @@ type OptionalKey =
   | "giveUpAfterMs"
   | "retryBackoffMinutes"
   | "deferredRetryMs"
-  | "deferredGiveUpAfterMs";
+  | "deferredGiveUpAfterMs"
+  | "dailyCheckTime"
+  | "dailyCheckPauseMs"
+  | "dailyCheckStatePath";
 
 /** Fixed path of the real config, outside the repo (R6.1). */
 export const DEFAULT_CONFIG_PATH = join(homedir(), ".bookcarrier", "config.json");
@@ -218,6 +236,39 @@ function optionalPositiveInt(
   return value;
 }
 
+/** Validates an optional non-negative integer (0 allowed); returns the default if it is missing. */
+function optionalNonNegativeInt(
+  raw: Record<string, unknown>,
+  key: OptionalKey,
+  fallback: number,
+  problems: string[],
+): number {
+  const value = raw[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    problems.push(`"${key}" is optional, but if present it must be a non-negative integer`);
+    return fallback;
+  }
+  return value;
+}
+
+/** "HH:MM", 00:00 to 23:59 (R2.1). */
+const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Resolves `dailyCheckTime`. An invalid value is NOT a ConfigError: it resolves to `undefined`
+ * and adds a warning, so the daemon starts with the check disabled (R2.2).
+ */
+function parseDailyCheckTime(raw: unknown, warnings: string[]): string | undefined {
+  if (raw === undefined) return CONFIG_DEFAULTS.dailyCheckTime;
+  if (typeof raw === "string" && TIME_OF_DAY.test(raw)) return raw;
+  warnings.push(
+    `"dailyCheckTime" is invalid (got ${JSON.stringify(raw)}; expected "HH:MM" in UTC, 00:00 to 23:59): ` +
+      `the daily check is disabled until the config is fixed and the daemon restarted`,
+  );
+  return undefined;
+}
+
 /**
  * Validates an already-parsed object and applies defaults for optional fields.
  * Collects all problems before throwing, so a single failed startup
@@ -291,6 +342,20 @@ export function parseConfig(raw: unknown): ResolvedConfig {
     CONFIG_DEFAULTS.deferredGiveUpAfterMs,
     problems,
   );
+  const dailyCheckPauseMs = optionalNonNegativeInt(
+    raw,
+    "dailyCheckPauseMs",
+    CONFIG_DEFAULTS.dailyCheckPauseMs,
+    problems,
+  );
+  const dailyCheckStatePath = optionalString(
+    raw,
+    "dailyCheckStatePath",
+    CONFIG_DEFAULTS.dailyCheckStatePath,
+    problems,
+  );
+  const configWarnings: string[] = [];
+  const dailyCheckTime = parseDailyCheckTime(raw["dailyCheckTime"], configWarnings);
   const documentFolders = parseDocumentFolders(raw["documentFolders"], problems);
 
   if (problems.length > 0) throw new ConfigError(problems);
@@ -313,6 +378,10 @@ export function parseConfig(raw: unknown): ResolvedConfig {
     retryBackoffMinutes,
     deferredRetryMs,
     deferredGiveUpAfterMs,
+    dailyCheckTime,
+    dailyCheckPauseMs,
+    dailyCheckStatePath: expandHome(dailyCheckStatePath),
+    configWarnings,
     documentFolders,
   };
 }
