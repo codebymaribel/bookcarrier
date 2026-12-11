@@ -442,7 +442,6 @@ The project is built spec-first. Each feature has its own folder in [`docs/specs
 | 5   | “Follow” button and chapter tracking                  | ✅ Done      |
 | 6   | Daily update check for new chapters                   | ✅ Done      |
 | 7   | `/list`, `/drop`, `/status` commands                  | ✅ Done      |
-| 8   | Clean up the fic's formatting with Calibre (`ebook-convert`) before sending | Planned      |
 
 ## Known limitations
 
