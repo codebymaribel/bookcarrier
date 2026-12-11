@@ -21,6 +21,7 @@ celular ──enviar archivo──▶ bot de Telegram ──▶ Bookcarrier ─�
 - Lo copia a la Kindle con `scp`.
 - En un fic de AO3 **en curso**, el mensaje de entrega trae un botón **Follow**: guarda el fic con la cantidad de capítulos entregados, para que la revisión diaria (feature 6) sepa desde qué capítulo mirar. **Unfollow** lo deja de seguir, y un fic seguido que se completa se deja de seguir solo.
 - **Revisa una vez por día si tus fics seguidos tienen capítulos nuevos** y te los manda solo, con un mensaje por fic actualizado (ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones)).
+- Tiene los comandos `/list`, `/drop` y `/status` para ver los fics seguidos y la cola de reintentos, dejar de seguir un fic y revisar el estado del demonio (ver [Comandos del bot](#comandos-del-bot)).
 - Te avisa en el chat si se entregó o qué falló exactamente.
 - Si el fallo es transitorio (AO3 caído o limitando pedidos, el WiFi de la Kindle dormido), **guarda el pedido en una cola persistente y lo reintenta por su cuenta** durante hasta 30 minutos; si para entonces AO3 sigue limitando pedidos (`429`), guarda el pedido y lo vuelve a intentar cada 2 horas durante hasta 24 horas (ver [Cola de reintentos](#cola-de-reintentos)). Los documentos **no** se reintentan: si la Kindle no responde, volvés a mandar el archivo.
 
@@ -270,6 +271,21 @@ Para un documento (EPUB, MOBI, PDF, como archivo; el texto que lo acompaña se i
 
 El nombre en la Kindle es el del archivo, con los caracteres que la partición FAT32 de la Kindle rechaza (`\ / : * ? " < > |`) cambiados por `_`: `Dune: Messiah.epub` llega como `Dune_ Messiah.epub`. Los acentos se conservan (`Corazón.pdf`). La extensión se compara sin importar mayúsculas (`Report.PDF` se acepta).
 
+## Comandos del bot
+
+Tres comandos te dejan ver y manejar lo que hace el bot sin abrir la Mac. El texto que sigue al comando se ignora (`/list@tu_bot` también anda); cualquier otro texto, incluso un comando desconocido, se trata como antes. No hacen ningún pedido a AO3 ni tocan la Kindle.
+
+| Comando | Qué hace |
+|---|---|
+| `/list` | Dos secciones: **Following (N)**, tus fics seguidos con autor y capítulos entregados (el más viejo primero), y **Retry queue (N)**, los pedidos en cola con su etapa (esperando descarga / esperando envío a la Kindle) y cuándo toca el próximo intento. Una sección vacía lo dice. Una lista larga llega en varios mensajes. |
+| `/drop` | Un botón por cada fic seguido. Tocá uno para dejar de seguirlo: `OK, I'm no longer following “Título”.` Su botón desaparece y los otros se quedan, así que podés soltar varios desde el mismo mensaje. No hay paso de confirmación. |
+| `/status` | Un resumen corto: cuántos fics seguís, la cola de reintentos por etapa (`Retry queue: 1 to download · 2 to send`), si el diferimiento por el límite de AO3 está activo y hasta cuándo, y la última y la próxima revisión diaria (o que una está corriendo o en pausa, con los fics que faltan). |
+
+- `/drop` solo deja de seguir. **Nunca toca la cola de reintentos**: una actualización de ese fic que ya esté esperando ahí se entrega igual.
+- Toda hora que muestran estos comandos está en la **hora local de la Mac** (por ejemplo `today 09:00`), no en UTC como `dailyCheckTime`.
+- El menú de comandos (la lista que aparece al escribir `/`) se registra **solo en tu chat** con el bot, cada vez que arranca el demonio. Si ese registro falla, queda un aviso en el log y los comandos siguen andando si los escribís.
+- **¿Soltaste un fic por error?** Volvé a mandar su link y tocá **Follow**.
+
 ## Revisión diaria de actualizaciones
 
 Una vez por día el bot mira cada fic que seguís y, si alguno tiene capítulos nuevos, lo descarga y lo manda a la Kindle, sin que hagas nada.
@@ -357,7 +373,7 @@ src/              una carpeta por contexto (bounded context); cada una expone un
     daemon.ts       arranque: restaura la cola, reconcilia el spool, arma el timer de reintentos
     binaries.ts     verificación de arranque de que fanficfare, scp y ssh estén en el PATH
   telegram/       interfaz de Telegram
-    bot.ts          filtro de dueño, handlers de texto y documentos, y los botones Replace/Cancel
+    bot.ts          filtro de dueño, /list /drop /status, handlers de texto y documentos, y los botones Replace/Cancel, Follow/Unfollow y de /drop
   fanfic/         fics compartidos como links de AO3
     pipeline.ts     el flujo de pedidos y reintentos (orquestación), de a una operación por vez
     ao3-link.ts     encuentra y valida el link a un work de AO3 en un mensaje
@@ -374,6 +390,10 @@ src/              una carpeta por contexto (bounded context); cada una expone un
     state.ts        el archivo persistido daily-check.json (último inicio, fics pendientes, registros de rendición)
     daily-check.ts  la revisión en sí: mira solo los metadatos de cada fic, de a uno
     messages.ts     los textos de los "dejar de seguir" automáticos (completo, borrado)
+  commands/       los comandos /list, /drop y /status del dueño: respuestas en texto plano y botones de /drop abstractos
+    commands.ts     list, drop y status, de solo lectura sobre los follows, la cola de reintentos y la revisión diaria
+    format.ts       horarios en la hora local de la Mac, partir mensajes bajo el límite de Telegram
+    messages.ts     los textos de los tres comandos y del menú de comandos
   documents/      documentos enviados al bot como archivo
     flow.ts         el flujo de documentos (orquestación), incluida la pregunta Replace/Cancel
     document.ts     validación de documentos y sanitización del nombre de archivo
@@ -425,7 +445,7 @@ El proyecto se construye primero con especificaciones. Cada feature tiene su car
 | 4   | Panel de control: `bookcarrierctl` + barra de menú (SwiftBar) | ✅ Hecha        |
 | 5   | Botón “Follow” y seguimiento de capítulos                     | ✅ Hecha        |
 | 6   | Revisión diaria de capítulos nuevos                           | ✅ Hecha        |
-| 7   | Comandos `/list`, `/drop`, `/status`                          | Planeada        |
+| 7   | Comandos `/list`, `/drop`, `/status`                          | ✅ Hecha        |
 | 8   | Arreglar el formato del fic con Calibre (`ebook-convert`) antes de enviarlo | Planeada        |
 
 ## Limitaciones conocidas

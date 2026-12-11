@@ -21,6 +21,7 @@ phone ──send file──▶ Telegram bot ──▶ Bookcarrier ──getFile�
 - Copies it to the Kindle with `scp`.
 - On an **in-progress** AO3 fic, the delivery message has a **Follow** button: it stores the fic with the number of chapters delivered, so the daily check (feature 6) knows where to look from. **Unfollow** stops following it, and a followed fic that becomes complete is unfollowed on its own.
 - **Checks your followed fics for new chapters once a day** and sends you the new chapters on its own, with one message per updated fic (see [Daily update check](#daily-update-check)).
+- Has bot commands `/list`, `/drop` and `/status` to see the followed fics and the retry queue, stop following a fic and check the daemon's state (see [Bot commands](#bot-commands)).
 - Tells you, in the chat, whether it was delivered or exactly what failed.
 - If the failure is transient (AO3 down or rate-limiting, the Kindle's Wi-Fi asleep), it **keeps the request in a persistent queue and retries it on its own** for up to 30 minutes; if AO3 is still rate-limiting (`429`) by then, it keeps the request and tries again every 2 hours for up to 24 hours (see [Retry queue](#retry-queue)). Documents are **not** retried: if the Kindle is unreachable, you send the file again.
 
@@ -266,6 +267,21 @@ For a document (EPUB, MOBI, PDF, as a file; the caption is ignored):
 
 The name on the Kindle is the file's name with the characters the Kindle's FAT32 partition rejects (`\ / : * ? " < > |`) turned into `_`: `Dune: Messiah.epub` arrives as `Dune_ Messiah.epub`. Accents are kept (`Corazón.pdf`). Extensions are matched ignoring case (`Report.PDF` is accepted).
 
+## Bot commands
+
+Three commands let you see and manage what the bot is doing without opening the Mac. Text after the command is ignored (`/list@your_bot` works too); any other text, including an unknown command, is handled as before. They make no request to AO3 and never touch the Kindle.
+
+| Command | What it does |
+| --- | --- |
+| `/list` | Two sections: **Following (N)**, your followed fics with author and chapters delivered (oldest first), and **Retry queue (N)**, the queued requests with their stage (waiting to download / waiting to send to the Kindle) and when the next attempt is due. An empty section says so. A long list arrives as several messages. |
+| `/drop` | One button per followed fic. Tap one to stop following it: `OK, I'm no longer following “Title”.` Its button disappears and the others stay, so you can drop several from the same message. There is no confirmation step. |
+| `/status` | A short summary: how many fics you follow, the retry queue by stage (`Retry queue: 1 to download · 2 to send`), whether AO3's rate-limit deferral is active and until when, and the last and next daily check (or that one is running or paused, with the fics left). |
+
+- `/drop` only unfollows. It **never touches the retry queue**: an update of that fic already waiting there is still delivered.
+- Every time these commands show is in the **Mac's local time** (for example `today 09:00`), not UTC like `dailyCheckTime`.
+- The command menu (the list that appears when you type `/`) is registered **only in your chat** with the bot, each time the daemon starts. If that registration fails, a warning is logged and the commands still work when typed.
+- **Dropped a fic by mistake?** Send its link again and tap **Follow**.
+
 ## Daily update check
 
 Once a day the bot looks at every fic you follow and, when one has new chapters, downloads it and sends it to the Kindle, without you doing anything.
@@ -353,7 +369,7 @@ src/              one folder per bounded context; each exposes an index.ts, the 
     daemon.ts       startup: restores the queue, reconciles the spool, arms the retry timer
     binaries.ts     startup check that fanficfare, scp and ssh are on the PATH
   telegram/       Telegram interface
-    bot.ts          owner filter, text/document handlers and the Replace/Cancel buttons
+    bot.ts          owner filter, /list /drop /status, text/document handlers, the Replace/Cancel, Follow/Unfollow and drop buttons
   fanfic/         fics shared as AO3 links
     pipeline.ts     the request and retry flow (orchestration), one operation at a time
     ao3-link.ts     finds and validates the AO3 work link in a message
@@ -370,6 +386,10 @@ src/              one folder per bounded context; each exposes an index.ts, the 
     state.ts        the persisted check file daily-check.json (last start, fics left, give-up records)
     daily-check.ts  the check itself: meta-only look at each fic, one at a time
     messages.ts     the texts of the automatic unfollows (complete, deleted)
+  commands/       the owner's /list, /drop and /status: plain-text replies and abstract drop buttons
+    commands.ts     list, drop and status, read-only over follows, the retry queue and the daily check
+    format.ts       times in the Mac's local time, message splitting under Telegram's limit
+    messages.ts     the texts of the three commands and the command menu
   documents/      documents sent to the bot as files
     flow.ts         the document flow (orchestration), including the Replace/Cancel question
     document.ts     document validation and file name sanitization
@@ -421,7 +441,7 @@ The project is built spec-first. Each feature has its own folder in [`docs/specs
 | 4   | Control panel: `bookcarrierctl` + menu bar (SwiftBar) | ✅ Done      |
 | 5   | “Follow” button and chapter tracking                  | ✅ Done      |
 | 6   | Daily update check for new chapters                   | ✅ Done      |
-| 7   | `/list`, `/drop`, `/status` commands                  | Planned      |
+| 7   | `/list`, `/drop`, `/status` commands                  | ✅ Done      |
 | 8   | Clean up the fic's formatting with Calibre (`ebook-convert`) before sending | Planned      |
 
 ## Known limitations
