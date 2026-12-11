@@ -1,5 +1,6 @@
-import { Bot, type BotConfig, type Context, InlineKeyboard } from "grammy";
-import { logger as defaultLogger, type ResolvedConfig } from "../shared/index.js";
+import { type Api, Bot, type BotConfig, type Context, InlineKeyboard } from "grammy";
+import { type Commands, commandsMessages } from "../commands/index.js";
+import { type Logger, logger as defaultLogger, type ResolvedConfig } from "../shared/index.js";
 import {
   type ChatIO,
   createDocumentFlow,
@@ -69,6 +70,39 @@ export function unfollowKeyboard(workId: string): InlineKeyboard {
   return new InlineKeyboard().text("Unfollow", `uf:${workId}`);
 }
 
+/**
+ * `callback_data` of the `/drop` buttons: `dr:<work id>` (feature 7, R4.3). Its own prefix because
+ * a tap removes only its row, while `uf:` removes the whole keyboard.
+ */
+export const DROP_DATA = /^dr:(\d{1,12})$/;
+
+/** The keyboard of one `/drop` page: one `dr:<work id>` button per row. */
+function dropKeyboard(buttons: { label: string; workId: string }[]): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+  buttons.forEach((b, i) => {
+    if (i > 0) keyboard.row();
+    keyboard.text(b.label, `dr:${b.workId}`);
+  });
+  return keyboard;
+}
+
+/**
+ * Registers the owner's command menu (R2.5): `/list`, `/drop` and `/status` with their descriptions,
+ * scoped to the owner's chat so strangers never see it. A failure is logged with a warning and never
+ * thrown: the commands still work when typed.
+ */
+export async function registerCommandMenu(
+  api: Pick<Api, "setMyCommands">,
+  ownerId: number,
+  logger: Pick<Logger, "warn"> = defaultLogger,
+): Promise<void> {
+  try {
+    await api.setMyCommands([...commandsMessages.menu], { scope: { type: "chat", chat_id: ownerId } });
+  } catch (err) {
+    logger.warn("could not register the command menu", { error: err });
+  }
+}
+
 /** The {@link ChatIO} for one update: plain-text replies in the update's chat (R9.1). */
 function chatIO(ctx: Context): ChatIO {
   return {
@@ -96,6 +130,7 @@ export function createBot(
   grammy?: BotConfig<Context>,
   documents?: DocumentFlow,
   follows?: Pick<Follows, "follow" | "unfollow">,
+  commands?: Commands,
 ): Bot {
   const bot = new Bot(config.telegramToken, grammy);
   const docs =
@@ -106,6 +141,24 @@ export function createBot(
   };
 
   bot.use(ownerOnly(config.ownerId));
+  if (commands !== undefined) {
+    // Feature 7: text messages only, so a document captioned `/list` still reaches the document flow;
+    // anything that is not one of the three commands falls through to the handler below (R2.3).
+    const texts = bot.on("message:text");
+    const say = (ctx: Context, reply: string, extra?: { reply_markup: InlineKeyboard }) =>
+      ctx.reply(reply, extra).catch(logWarn("reply to a command"));
+    texts.command("list", async (ctx) => {
+      for (const message of commands.list()) await say(ctx, message);
+    });
+    texts.command("status", async (ctx) => {
+      await say(ctx, commands.status());
+    });
+    texts.command("drop", async (ctx) => {
+      for (const page of commands.drop()) {
+        await say(ctx, page.text, page.buttons.length > 0 ? { reply_markup: dropKeyboard(page.buttons) } : undefined);
+      }
+    });
+  }
   bot.on("message:text", (ctx) =>
     pipeline.handle(ctx.message.text, (text, action) => ctx.reply(text, replyMarkup(action))),
   );
@@ -118,6 +171,7 @@ export function createBot(
     await docs.onDecision(id, action === "y" ? "replace" : "cancel", chatIO(ctx));
   });
   if (follows !== undefined) bot.callbackQuery(FOLLOW_DATA, followTapHandler(follows, logWarn));
+  if (follows !== undefined && commands !== undefined) bot.callbackQuery(DROP_DATA, dropTapHandler(follows, logWarn));
   // Any other button tap: stop the spinner and ignore it.
   bot.on("callback_query", (ctx) => ctx.answerCallbackQuery().catch(logWarn("answer a callback query")));
   return bot;
@@ -167,6 +221,40 @@ function followTapHandler(
       await say(followsMessages.unfollowed(result.title));
     } catch (err) {
       defaultLogger.error("could not update the follows file", { workId, action, error: err });
+      await say(followsMessages.followSaveFailed());
+    }
+  };
+}
+
+/**
+ * Handles a `/drop` button tap (`dr:`; R4.4–R4.7): answers the query first, unfollows through the
+ * same `Follows.unfollow` as the Unfollow button, and on success removes only the tapped row from the
+ * message's keyboard (no keyboard when it was the last). A fic no longer followed or a write failure
+ * leaves the keyboard as it was. Telegram failures are only logged, never retried.
+ */
+function dropTapHandler(
+  follows: Pick<Follows, "unfollow">,
+  logWarn: (what: string) => (err: unknown) => void,
+): (ctx: Context & { match: RegExpMatchArray | string }) => Promise<void> {
+  return async (ctx) => {
+    await ctx.answerCallbackQuery().catch(logWarn("answer a callback query"));
+    const [, workId = ""] = Array.isArray(ctx.match) ? ctx.match : [];
+    const say = (text: string) => ctx.reply(text).catch(logWarn("reply to a drop tap"));
+    try {
+      const result = await follows.unfollow(workId);
+      if (result.kind === "not-followed") {
+        await say(followsMessages.notFollowing());
+        return;
+      }
+      const remaining = (ctx.callbackQuery?.message?.reply_markup?.inline_keyboard ?? []).filter(
+        (row) => !row.some((button) => "callback_data" in button && button.callback_data === `dr:${workId}`),
+      );
+      await ctx
+        .editMessageReplyMarkup(remaining.length > 0 ? { reply_markup: { inline_keyboard: remaining } } : undefined)
+        .catch(logWarn("remove the dropped fic's button"));
+      await say(followsMessages.unfollowed(result.title));
+    } catch (err) {
+      defaultLogger.error("could not update the follows file", { workId, action: "dr", error: err });
       await say(followsMessages.followSaveFailed());
     }
   };
