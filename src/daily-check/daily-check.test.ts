@@ -1033,3 +1033,71 @@ describe("thrown errors", () => {
     dc.stop();
   });
 });
+
+describe("snapshot() (feature 7, R5.1, criterion 10)", () => {
+  it("before any check: no lastCheckAt, not running, nothing left, next = the next scheduled time", () => {
+    const h = setup({ fics: [fic(1)] });
+    vi.setSystemTime(at(11, 0));
+    const dc = h.create();
+    expect(dc.snapshot()).toEqual({ running: false, remaining: 0, nextAt: at(12) });
+  });
+
+  it("during a run: running, with the fics left", async () => {
+    const h = setup({ fics: [fic(1), fic(2), fic(3)], initial: state({ lastCheckAt: at(12) - DAY_MS }) });
+    h.checkMeta.mockImplementation(() => new Promise<MetaCheck>(() => undefined));
+    vi.setSystemTime(at(12, 1));
+    const dc = h.create();
+    dc.start();
+    await advance(0);
+    expect(h.calls()).toEqual(["1"]);
+    const snap = dc.snapshot();
+    expect(snap.running).toBe(true);
+    expect(snap.remaining).toBe(3);
+    expect(snap.lastCheckAt).toBe(at(12, 1));
+    dc.stop();
+  });
+
+  it("paused waiting to retry: not running, retryAt and the fics left", () => {
+    const h = setup({
+      fics: [fic(1), fic(2)],
+      initial: state({ lastCheckAt: at(12), remaining: ["1", "2"], retryAt: at(14) }),
+    });
+    vi.setSystemTime(at(13));
+    const dc = h.create();
+    expect(dc.snapshot()).toEqual({
+      lastCheckAt: at(12),
+      running: false,
+      remaining: 2,
+      retryAt: at(14),
+      nextAt: at(12, 0, 11),
+    });
+  });
+
+  it("after a finished run: lastCheckAt is its start, nothing left, next is tomorrow", async () => {
+    const h = setup({ fics: [fic(1)], initial: state({ lastCheckAt: at(12) - DAY_MS }) });
+    vi.setSystemTime(at(12, 1));
+    const dc = h.create();
+    dc.start();
+    await advance(0);
+    await advance(0);
+    expect(h.calls()).toEqual(["1"]);
+    expect(dc.snapshot()).toEqual({ lastCheckAt: at(12, 1), running: false, remaining: 0, nextAt: at(12, 0, 11) });
+    dc.stop();
+  });
+
+  it("a due check that has not started yet reports today's scheduled time as next", () => {
+    const h = setup({ fics: [fic(1)], initial: state({ lastCheckAt: at(12) - DAY_MS }) });
+    vi.setSystemTime(at(13));
+    const dc = h.create();
+    expect(dc.snapshot().nextAt).toBe(at(12));
+  });
+
+  it("writes nothing and arms no timer", () => {
+    const h = setup({ fics: [fic(1)], initial: state({ lastCheckAt: at(12) - DAY_MS }) });
+    vi.setSystemTime(at(13));
+    const dc = h.create();
+    dc.snapshot();
+    expect(h.mem.writes).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

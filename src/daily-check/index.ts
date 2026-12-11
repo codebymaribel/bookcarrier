@@ -7,6 +7,7 @@ export {
   createDailyCheck,
   type DailyCheck,
   type DailyCheckDeps,
+  type DailyCheckSnapshot,
   WAKE_CAP_MS,
 } from "./daily-check.js";
 export { messages as dailyCheckMessages } from "./messages.js";
