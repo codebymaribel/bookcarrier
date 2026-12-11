@@ -1,7 +1,8 @@
 import type { Bot } from "grammy";
 import { checkRequiredBinaries, createDaemon, pollUntilStopped } from "./app/index.js";
 import type { Send } from "./fanfic/index.js";
-import { createBot, notifyOwner } from "./telegram/index.js";
+import { createCommands } from "./commands/index.js";
+import { createBot, notifyOwner, registerCommandMenu } from "./telegram/index.js";
 import { ConfigError, loadConfig, logger, type ResolvedConfig } from "./shared/index.js";
 
 /**
@@ -43,7 +44,14 @@ async function main(): Promise<void> {
   const notify: Send = (text, action) =>
     bot === undefined ? Promise.resolve() : notifyOwner(bot, config.ownerId)(text, action);
   const daemon = await createDaemon(config, { logger, notify });
-  bot = createBot(config, daemon.pipeline, undefined, undefined, daemon.follows);
+  const commands = createCommands({
+    follows: daemon.follows,
+    queue: daemon.queue,
+    ...(daemon.dailyCheck !== undefined ? { dailyCheck: daemon.dailyCheck } : {}),
+  });
+  bot = createBot(config, daemon.pipeline, undefined, undefined, daemon.follows, commands);
+  // R2.5: the owner's command menu. Not awaited: a slow or failing call must not delay polling.
+  void registerCommandMenu(bot.api, config.ownerId, logger);
 
   // grammY's default would stop the bot on an error thrown by a handler. The request handler never
   // throws, so this is a safety net: log it and keep serving the owner.
