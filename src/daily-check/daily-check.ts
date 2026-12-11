@@ -8,7 +8,7 @@ import {
 import type { FollowedFic, Follows } from "../follows/index.js";
 import type { Logger } from "../shared/index.js";
 import { messages } from "./messages.js";
-import { isDue, nextScheduledAfter, type TimeOfDay } from "./schedule.js";
+import { isDue, latestScheduledAtOrBefore, nextScheduledAfter, type TimeOfDay } from "./schedule.js";
 import { type DailyCheckState, type DailyCheckStore, emptyDailyCheckState } from "./state.js";
 
 /** The longest the wake-up timer sleeps: a missed check starts at most this long after the Mac wakes (R3.5). */
@@ -45,6 +45,25 @@ export type DailyCheck = {
   onManualDelivery(workId: string): void;
   /** Epoch ms the armed wake-up timer fires at; `undefined` when none (also while a run is in progress). */
   nextWakeAt(): number | undefined;
+  /** Read-only view for the owner's `/status` (feature 7, R5.1): copies values, writes nothing, arms nothing. */
+  snapshot(): DailyCheckSnapshot;
+};
+
+/** What `/status` shows about the daily check (feature 7, R5.1). */
+export type DailyCheckSnapshot = {
+  /** When the last check STARTED; absent when none has run yet. */
+  lastCheckAt?: number;
+  /** A run is in progress right now. */
+  running: boolean;
+  /** Fics still to check in the current or paused check. */
+  remaining: number;
+  /** A paused check resumes at this time (only while `remaining > 0`). */
+  retryAt?: number;
+  /**
+   * The next scheduled check: today's scheduled time while a check is due but has not started yet
+   * (e.g. postponed by AO3's rate limit), otherwise the next scheduled time after now.
+   */
+  nextAt: number;
 };
 
 /** What one fic's turn decided for the loop. */
@@ -359,6 +378,17 @@ export function createDailyCheck(deps: DailyCheckDeps): DailyCheck {
   }
 
   return {
+    snapshot() {
+      const t = now();
+      const snap: DailyCheckSnapshot = {
+        running,
+        remaining: state.remaining.length,
+        nextAt: isDue(state.lastCheckAt, t, time) ? latestScheduledAtOrBefore(t, time) : nextScheduledAfter(t, time),
+      };
+      if (state.lastCheckAt !== undefined) snap.lastCheckAt = state.lastCheckAt;
+      if (state.remaining.length > 0 && state.retryAt !== undefined) snap.retryAt = state.retryAt;
+      return snap;
+    },
     start() {
       if (stopped) return;
       const last = state.lastCheckAt;
