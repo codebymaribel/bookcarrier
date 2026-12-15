@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# bookcarrierctl (Termux host) — controls the Bookcarrier runit service on the box (feature 8).
+# Bash 3.2 compatible. Needs only termux-services (sv) and node.
+# See docs/specs/08-termux-host/design.md.
+set -euo pipefail
+
+# --- Constants and overridable binaries (env overrides for tests) --------------------------
+HOST_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+SV="${BOOKCARRIER_SV:-sv}"
+NODE="${BOOKCARRIER_NODE:-node}"
+TAIL="${BOOKCARRIER_TAIL:-tail}"
+SLEEP="${BOOKCARRIER_SLEEP:-sleep}"
+NAME="bookcarrier"
+SERVICE_DIR="$PREFIX/var/service/$NAME"
+LOG_FILE="$PREFIX/var/log/sv/$NAME/current"
+BOOT_FILE="$HOME/.termux/boot/$NAME"
+QUEUE_FILE="${BOOKCARRIER_QUEUE_FILE:-$HOME/.bookcarrier/queue.json}"
+UP_TRIES=10
+
+# sv resolves service names against SVDIR.
+export SVDIR="$PREFIX/var/service"
+
+NOT_INSTALLED="Bookcarrier is not installed. Run: bookcarrierctl install"
+
+# --- Helpers ------------------------------------------------------------------------------
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: bookcarrierctl <command>
+
+Commands:
+  status [--porcelain]     Show the service state and the retry queue size
+  start                    Start the service
+  stop                     Stop the service (it is not relaunched until start)
+  restart                  Restart the service (e.g. after a deploy)
+  install                  Install the runit service and the boot script, and start it
+  uninstall                Remove the service and the boot script (keeps config, state, spool and logs)
+  logs [-f|--follow]       Show the last lines of the service log; -f keeps following it
+  help                     Show this help
+USAGE
+}
+
+usage_error() {
+  if [ -n "${1:-}" ]; then echo "$1" >&2; fi
+  usage
+  exit 2
+}
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+no_args() {
+  if [ $# -gt 0 ]; then usage_error "Unknown option: $1"; fi
+}
+
+require_installed() {
+  [ -d "$SERVICE_DIR" ] || fail "$NOT_INSTALLED"
+}
+
+# service_state → "<state> <pid|->": running, down, not-installed or unknown.
+service_state() {
+  local out first pid
+  if [ ! -d "$SERVICE_DIR" ]; then
+    echo "not-installed -"
+    return 0
+  fi
+  out="$("$SV" status "$NAME" 2>/dev/null || true)"
+  first="${out%%;*}"
+  case "$first" in
+    run:*)
+      pid="$(printf '%s\n' "$first" | sed -n 's/.*(pid \([0-9][0-9]*\)).*/\1/p')"
+      echo "running ${pid:--}"
+      ;;
+    down:*) echo "down -" ;;
+    *) echo "unknown -" ;;
+  esac
+}
+
+# queue_counts → "<items> <download> <send>": "0 0 0" when the file is missing, "? ? ?" when it
+# cannot be read or parsed. "upload" counts as send; other stages count in neither.
+queue_counts() {
+  local out
+  if [ ! -e "$QUEUE_FILE" ]; then
+    echo "0 0 0"
+  elif out="$("$NODE" -e '
+    const q = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    if (!q || !Array.isArray(q.items)) throw new Error("bad queue");
+    const n = (s) => q.items.filter((i) => i && i.stage === s).length;
+    console.log(q.items.length + " " + n("download") + " " + n("upload"));
+  ' "$QUEUE_FILE" 2>/dev/null)" && [ -n "$out" ]; then
+    echo "$out"
+  else
+    echo "? ? ?"
+  fi
+}
+
+# --- Commands -----------------------------------------------------------------------------
+
+cmd_status() {
+  local porcelain=0 state pid items download send breakdown=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --porcelain) porcelain=1 ;;
+      *) usage_error "Unknown option: $1" ;;
+    esac
+    shift
+  done
+  read -r state pid <<EOF
+$(service_state)
+EOF
+  read -r items download send <<EOF
+$(queue_counts)
+EOF
+  if [ "$porcelain" = "1" ]; then
+    printf 'state=%s\npid=%s\nqueue_items=%s\nqueue_download=%s\nqueue_send=%s\n' \
+      "$state" "$pid" "$items" "$download" "$send"
+  else
+    case "$items" in
+      '' | *[!0-9]*) ;;
+      0) ;;
+      *) breakdown=" ($download to download · $send to send)" ;;
+    esac
+    if [ "$state" = "running" ]; then
+      printf 'Bookcarrier: running (PID %s) · %s in retry queue%s\n' "$pid" "$items" "$breakdown"
+    else
+      printf 'Bookcarrier: %s · %s in retry queue%s\n' "$state" "$items" "$breakdown"
+    fi
+  fi
+  if [ "$state" = "running" ]; then return 0; fi
+  return 3
+}
+
+cmd_start() {
+  require_installed
+  "$SV" up "$NAME" >/dev/null 2>&1 || fail "Could not start Bookcarrier. Check: bookcarrierctl logs"
+  echo "Started."
+}
+
+cmd_stop() {
+  require_installed
+  "$SV" down "$NAME" >/dev/null 2>&1 || fail "Could not stop Bookcarrier. Check: bookcarrierctl logs"
+  echo "Stopped. It will not restart until you run: bookcarrierctl start"
+}
+
+cmd_restart() {
+  require_installed
+  "$SV" restart "$NAME" >/dev/null 2>&1 || fail "Could not restart Bookcarrier. Check: bookcarrierctl logs"
+  echo "Restarted."
+}
+
+# Copies one script with mode 755; the target directory is created first.
+install_file() {
+  mkdir -p "$(dirname "$2")"
+  cp "$1" "$2"
+  chmod 755 "$2"
+}
+
+cmd_install() {
+  local file tries=0 missing=0
+  command -v "$SV" >/dev/null 2>&1 || {
+    echo "Cannot install: sv not found. Run: pkg install termux-services" >&2
+    missing=1
+  }
+  command -v "$NODE" >/dev/null 2>&1 || {
+    echo "Cannot install: node not found. Run: pkg install nodejs-lts" >&2
+    missing=1
+  }
+  if [ "$missing" = "1" ]; then exit 1; fi
+  for file in service/run service/finish service/log/run boot/bookcarrier; do
+    [ -f "$HOST_DIR/$file" ] || fail "Cannot install: $HOST_DIR/$file not found"
+  done
+  install_file "$HOST_DIR/service/run" "$SERVICE_DIR/run"
+  install_file "$HOST_DIR/service/finish" "$SERVICE_DIR/finish"
+  install_file "$HOST_DIR/service/log/run" "$SERVICE_DIR/log/run"
+  install_file "$HOST_DIR/boot/bookcarrier" "$BOOT_FILE"
+  # runsvdir takes a few seconds to notice a new service, and `sv up` fails until it has.
+  until "$SV" up "$NAME" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge "$UP_TRIES" ]; then
+      fail "Installed the files, but the supervisor did not pick the service up. Check: sv status $NAME, then run: bookcarrierctl start"
+    fi
+    "$SLEEP" 1
+  done
+  echo "Installed the service in $SERVICE_DIR and the boot script in $BOOT_FILE."
+}
+
+cmd_uninstall() {
+  if [ ! -d "$SERVICE_DIR" ]; then
+    rm -f "$BOOT_FILE"
+    echo "Bookcarrier is not installed."
+    return 0
+  fi
+  "$SV" down "$NAME" >/dev/null 2>&1 || true
+  rm -r "$SERVICE_DIR"
+  rm -f "$BOOT_FILE"
+  echo "Uninstalled. Config, state, spool and logs were kept."
+}
+
+cmd_logs() {
+  local follow=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -f | --follow) follow=1 ;;
+      *) usage_error "Unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ -f "$LOG_FILE" ] ||
+    fail "No log found at $LOG_FILE. Is Bookcarrier installed? Run: bookcarrierctl install"
+  if [ "$follow" = "1" ]; then
+    exec "$TAIL" -F -n 50 "$LOG_FILE"
+  fi
+  exec "$TAIL" -n 50 "$LOG_FILE"
+}
+
+# --- Dispatch -----------------------------------------------------------------------------
+
+main() {
+  if [ $# -eq 0 ]; then usage_error; fi
+  local command="$1"
+  shift
+  case "$command" in
+    status) cmd_status "$@" ;;
+    start) no_args "$@"; cmd_start ;;
+    stop) no_args "$@"; cmd_stop ;;
+    restart) no_args "$@"; cmd_restart ;;
+    install) no_args "$@"; cmd_install ;;
+    uninstall) no_args "$@"; cmd_uninstall ;;
+    logs) cmd_logs "$@" ;;
+    help | -h | --help)
+      no_args "$@"
+      usage
+      ;;
+    *) usage_error "Unknown command: $command" ;;
+  esac
+}
+
+main "$@"
