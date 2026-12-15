@@ -438,6 +438,18 @@ describe("rate-limit deferral (S1–S4)", () => {
     });
   });
 
+  it("an upload persisted with deferred: true (older file) ignores the cooldown and loses the flag on its next failure (T5a)", async () => {
+    const upload: QueueItem = { id: "up", url: "u1", stage: "upload", epubPath: "/p", attempts: 9, firstQueuedAt: 0, nextAttemptAt: 10 * HOUR, lastError: "e", deferred: true };
+    const download: QueueItem = { id: "dl", url: "u2", stage: "download", attempts: 6, firstQueuedAt: 0, nextAttemptAt: 9 * HOUR, lastError: "429", deferred: true };
+    const { queue, setNow } = setup({ now: 10 * HOUR, initial: [upload, download] });
+    expect(queue.cooldownUntil()).toBe(9 * HOUR);
+    const first = await queue.recordFailure("up", "Host is down");
+    expect(first).toMatchObject({ giveUp: false, waitingForKindle: true, item: { nextAttemptAt: 10 * HOUR + 30 * MIN } });
+    expect(first.item.deferred).toBeUndefined();
+    setNow(10 * HOUR + 30 * MIN);
+    expect(await queue.recordFailure("up", "Host is down")).toMatchObject({ waitingForKindle: false });
+  });
+
   it("promoteToUpload clears the deferred flag: the book is in hand, AO3 is no longer involved (kindle-wait-queue T4, supersedes L3)", async () => {
     const { queue, setNow } = setup({ now: 0 });
     await exhaustLadder(queue, setNow);

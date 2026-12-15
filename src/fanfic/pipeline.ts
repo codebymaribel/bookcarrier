@@ -185,11 +185,20 @@ class SavedCopyLost extends Error {
   }
 }
 
-async function regularFileExists(path: string): Promise<boolean> {
+/**
+ * Whether the saved copy is still a regular file. Only a definite "not there" (ENOENT, ENOTDIR) is
+ * `false`; any other stat error rejects, so a transient I/O problem never drops a book (T5c).
+ */
+export async function regularFileExists(
+  path: string,
+  statFn: (path: string) => Promise<{ isFile(): boolean }> = stat,
+): Promise<boolean> {
   try {
-    return (await stat(path)).isFile();
-  } catch {
-    return false;
+    return (await statFn(path)).isFile();
+  } catch (err) {
+    const code = (err as { code?: unknown }).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw err;
   }
 }
 
@@ -240,8 +249,15 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
   /** Before any Kindle copy of a queued item: its spool file must still be there, else it is permanent. */
   const requireSavedCopy = async (item: QueueItem): Promise<void> => {
     if (item.epubPath === undefined) return; // damaged items keep their existing "no EPUB" handling
-    if (await savedCopyExists(item.epubPath)) return;
-    throw new SavedCopyLost(item.fileName ?? item.title ?? item.url);
+    let exists: boolean;
+    try {
+      exists = await savedCopyExists(item.epubPath);
+    } catch (err) {
+      // Cannot tell (EACCES, EIO…): never drop the book on a doubt; the copy itself will decide (T5c).
+      logger.warn("could not check the saved copy; trying the copy anyway", { id: item.id, error: err });
+      return;
+    }
+    if (!exists) throw new SavedCopyLost(item.fileName ?? item.title ?? item.url);
   };
 
   const uploadOptions: UploadOptions = {

@@ -1,7 +1,10 @@
 import type { Update } from "grammy/types";
 import { describe, expect, it, vi } from "vitest";
 import { createBot } from "../telegram/index.js";
-import { createPipeline, type PipelineDeps, type RequestConfig } from "./pipeline.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPipeline, regularFileExists, type PipelineDeps, type RequestConfig } from "./pipeline.js";
 import type { Logger, ResolvedConfig } from "../shared/index.js";
 import type { FicMeta } from "./fic-meta.js";
 import type { MetaResult } from "./meta-check.js";
@@ -2532,6 +2535,36 @@ describe("a queued item whose saved copy is missing is dropped (kindle-wait-queu
 
   it("message text is exact", () => {
     expect(messages.savedCopyLost("Title")).toBe(lost("Title"));
+  });
+
+  it("a check that cannot tell (EACCES, EIO…) never drops the book: the copy is attempted as usual (T5c)", async () => {
+    const item = queued({});
+    const unsure = async () => {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    };
+    const { pipeline, notices, notify, queue, deps } = setup({ savedCopyExists: unsure }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(deps.upload).toHaveBeenCalledWith(item.epubPath, expect.anything());
+    expect(queue.items()).toEqual([]);
+    expect(notices).toEqual([messages.delivered("Title")]);
+  });
+
+  it("the real check: a file → true, a missing path or a path under a file → false, any other stat error → rejects (T5c)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bookcarrier-copy-"));
+    try {
+      const file = join(dir, "x.epub");
+      await writeFile(file, "epub");
+      expect(await regularFileExists(file)).toBe(true);
+      expect(await regularFileExists(join(dir, "gone.epub"))).toBe(false);
+      expect(await regularFileExists(join(file, "child"))).toBe(false);
+      expect(await regularFileExists(dir)).toBe(false);
+      const eacces = async () => {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      };
+      await expect(regularFileExists(file, eacces)).rejects.toThrow("EACCES");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("fic retry: removed, spool discarded, told once, no upload", async () => {
