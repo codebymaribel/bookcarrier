@@ -184,8 +184,11 @@ export function createQueue(options: QueueOptions): Queue {
     },
 
     async promoteToUpload(id, epubPath, title, meta) {
+      // The book is in hand: AO3 is no longer involved, so the rate-limit deferral ends here and the
+      // item follows the Kindle wait (kindle-wait-queue T4; supersedes ao3-rate-limit-deferral L3).
+      const { deferred: _deferred, ...current } = find(id);
       const next: QueueItem = {
-        ...find(id),
+        ...current,
         stage: "upload",
         epubPath,
         title,
@@ -208,11 +211,10 @@ export function createQueue(options: QueueOptions): Queue {
       let deferred = false;
       let waitingForKindle = false;
       const inHand = current.stage === "upload";
-      if (current.deferred === true) {
-        // Already deferred: every transient failure waits the deferred delay, up to the limit (S4),
-        // except a book already in hand, which only waits for the Kindle (kindle-wait-queue S1).
+      if (current.deferred === true && !inHand) {
+        // Already deferred: every transient failure waits the deferred delay, up to the limit (S4).
         nextAttemptAt = deferredAttempt;
-        giveUp = !deferralFits && !inHand;
+        giveUp = !deferralFits;
       } else if (current.waitingForKindle === true) {
         nextAttemptAt = at + kindleRetryMs;
         giveUp = false;
@@ -235,12 +237,14 @@ export function createQueue(options: QueueOptions): Queue {
         }
       }
 
+      const { deferred: wasDeferred, ...base } = current;
       const next: QueueItem = {
-        ...current,
+        ...base,
         attempts,
         lastError: error,
         nextAttemptAt,
-        ...(deferred && { deferred: true }),
+        // An upload never stays deferred (T4): an old file's flag is dropped on its next failure.
+        ...((deferred || (wasDeferred === true && !inHand)) && { deferred: true }),
         ...(waitingForKindle && { waitingForKindle: true as const }),
       };
       if (giveUp) items = items.filter((i) => i.id !== id);
@@ -271,7 +275,10 @@ export function createQueue(options: QueueOptions): Queue {
     },
 
     cooldownUntil() {
-      const times = items.filter((i) => i.deferred === true).map((i) => i.nextAttemptAt);
+      // Only downloads wait on AO3; an upload carrying an old deferred flag does not (T4).
+      const times = items
+        .filter((i) => i.deferred === true && i.stage === "download")
+        .map((i) => i.nextAttemptAt);
       return times.length === 0 ? undefined : Math.min(...times);
     },
   };

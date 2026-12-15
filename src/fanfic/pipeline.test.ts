@@ -244,13 +244,14 @@ describe("request flow — chapter metadata (feature 5, R2.3, R2.5)", () => {
     );
   });
 
-  it("a deferred item promoted on a retry carries its meta and keeps deferred (#7)", async () => {
+  it("a deferred item promoted on a retry carries its meta and drops deferred (#7, kindle-wait-queue T4)", async () => {
     const { pipeline, notify, queue } = setup(
       { download: vi.fn(async () => ({ ...RESULT, meta: META })), upload: vi.fn().mockRejectedValue(UNREACHABLE) },
       { initial: [{ ...downloadStageItem, deferred: true }] },
     );
     await pipeline.processDue(queue.items(), notify);
-    expect(queue.items()[0]).toMatchObject({ stage: "upload", meta: META, deferred: true });
+    expect(queue.items()[0]).toMatchObject({ stage: "upload", meta: META });
+    expect(queue.items()[0]?.deferred).toBeUndefined();
   });
 
   it("a link deferred straight away (cooldown) is enqueued without meta and not downloaded", async () => {

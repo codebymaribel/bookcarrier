@@ -152,11 +152,12 @@ describe("meta (feature 5, R2.5)", () => {
     expect((await queue.promoteToUpload("id-1", "/p", "T")).meta).toBeUndefined();
   });
 
-  it("promoteToUpload on a deferred item sets meta and keeps deferred (#7)", async () => {
+  it("promoteToUpload on a deferred item sets meta and drops deferred (#7, kindle-wait-queue T4)", async () => {
     const { queue } = setup();
     await queue.enqueue({ url: "u", stage: "download", error: "429", deferredUntil: 7 * HOUR });
     const promoted = await queue.promoteToUpload("id-1", "/p", "T", meta);
-    expect(promoted).toMatchObject({ stage: "upload", deferred: true, meta });
+    expect(promoted).toMatchObject({ stage: "upload", meta });
+    expect(promoted.deferred).toBeUndefined();
   });
 
   it("a deferred item enqueued straight away (cooldown) has no meta (#7)", async () => {
@@ -283,18 +284,19 @@ describe("waiting for the Kindle (kindle-wait-queue S1–S3)", () => {
     expect(await queue.recordFailure("id-1", "e")).toMatchObject({ giveUp: false, waitingForKindle: true });
   });
 
-  it("a deferred (429) item that reached stage upload keeps the 2 h cadence past 24 h, never giving up (S1)", async () => {
+  it("a deferred (429) item that reached stage upload waits for the Kindle every 30 min and ends the AO3 cooldown (S1–S3, T4)", async () => {
     const { queue, setNow } = setup({ now: 0 });
     await exhaustLadder(queue, setNow);
     await queue.recordFailure("id-1", "429", { rateLimited: true });
     await queue.promoteToUpload("id-1", "/s/x.epub", "T");
+    expect(queue.cooldownUntil()).toBeUndefined();
     setNow(30 * HOUR);
-    expect(await queue.recordFailure("id-1", "Host is down")).toMatchObject({
-      giveUp: false,
-      deferred: false,
-      waitingForKindle: false,
-      item: { deferred: true, nextAttemptAt: 32 * HOUR },
-    });
+    const entered = await queue.recordFailure("id-1", "Host is down");
+    expect(entered).toMatchObject({ giveUp: false, deferred: false, waitingForKindle: true, item: { nextAttemptAt: 30 * HOUR + 30 * MIN } });
+    expect(entered.item.deferred).toBeUndefined();
+    setNow(30 * HOUR + 30 * MIN);
+    expect(await queue.recordFailure("id-1", "Host is down")).toMatchObject({ waitingForKindle: false, item: { nextAttemptAt: 31 * HOUR } });
+    expect(queue.cooldownUntil()).toBeUndefined();
   });
 
   it("uses the configured kindleRetryMs (S2)", async () => {
@@ -436,12 +438,14 @@ describe("rate-limit deferral (S1–S4)", () => {
     });
   });
 
-  it("promoteToUpload keeps the deferred flag (L3)", async () => {
+  it("promoteToUpload clears the deferred flag: the book is in hand, AO3 is no longer involved (kindle-wait-queue T4, supersedes L3)", async () => {
     const { queue, setNow } = setup({ now: 0 });
     await exhaustLadder(queue, setNow);
     await queue.recordFailure("id-1", "429", { rateLimited: true });
     const promoted = await queue.promoteToUpload("id-1", "/s/x.epub", "T");
-    expect(promoted).toMatchObject({ stage: "upload", deferred: true });
+    expect(promoted).toMatchObject({ stage: "upload" });
+    expect(promoted.deferred).toBeUndefined();
+    expect(queue.items()[0]?.deferred).toBeUndefined();
   });
 });
 
