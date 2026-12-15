@@ -25,8 +25,7 @@ celular ──enviar archivo──▶ bot de Telegram ──▶ Bookcarrier ─�
 - Te avisa en el chat si se entregó o qué falló exactamente.
 - Si el fallo es transitorio (AO3 caído o limitando pedidos, el WiFi de la Kindle dormido), **guarda el pedido en una cola persistente y lo reintenta por su cuenta** durante hasta 30 minutos; si para entonces AO3 sigue limitando pedidos (`429`), guarda el pedido y lo vuelve a intentar cada 2 horas durante hasta 24 horas (ver [Cola de reintentos](#cola-de-reintentos)). Los documentos **no** se reintentan: si la Kindle no responde, volvés a mandar el archivo.
 
-- Puede correr como LaunchAgent de macOS: arranca al iniciar sesión y vuelve solo si se cae (ver [Ejecutalo como LaunchAgent](#4-ejecutalo-como-launchagent)).
-- Tiene un panel de control: `bookcarrierctl` en la terminal y un ítem en la barra de menú (SwiftBar) para arrancar, frenar y revisar el demonio (ver [Panel de control](#panel-de-control)).
+- Corre 24/7 en el host que elijas: un LaunchAgent de macOS con panel de control e ítem en la barra de menú, o un TV box Android con Termux; arranca solo y vuelve si se cae (ver [Ejecutalo 24/7: elegí un host](#4-ejecutalo-247-elegí-un-host)).
 - Solo le responde a **vos**: los mensajes de cualquier otra cuenta de Telegram se ignoran sin responder.
 
 > Los mensajes del bot están en inglés. Cada contexto tiene los suyos en su `messages.ts` (`src/fanfic/`, `src/documents/`, `src/retry-queue/`, `src/kindle/`, `src/shared/`), por si querés traducirlos.
@@ -35,12 +34,12 @@ celular ──enviar archivo──▶ bot de Telegram ──▶ Bookcarrier ─�
 
 | Qué | Notas |
 |---|---|
-| macOS | Desarrollado y probado en macOS (Apple Silicon). |
-| Node 24.15+ | `nvm use` lee `.nvmrc` para desarrollo; el LaunchAgent usa el `node@24` de Homebrew (`brew install node@24`). |
+| Un host donde correrlo | Cualquier sistema que cumpla el [contrato de hosts](./hosts/README.md): macOS ([guía](./hosts/macos/README.es.md)) o un TV box Android con Termux ([guía](./hosts/termux/README.es.md)). |
+| Node 24.15+ | `nvm use` lee `.nvmrc` para desarrollo; cada host explica cómo conseguir Node 24 (macOS: el `node@24` de Homebrew; Termux: `nodejs-lts`). |
 | [pnpm](https://pnpm.io) | |
-| [FanFicFare](https://github.com/JimmXinu/FanFicFare) | `brew install fanficfare` |
+| [FanFicFare](https://github.com/JimmXinu/FanFicFare) | `brew install fanficfare` en macOS, `pip install fanficfare` en Termux; tiene que estar en el `PATH` del host. |
 | Un bot de Telegram | Crealo con [@BotFather](https://t.me/BotFather) y guardá su token. |
-| Una Kindle con acceso SSH | Una Kindle con jailbreak que corra un servidor SSH, por ejemplo el de KOReader (escucha en el puerto **2222**). La Mac y la Kindle tienen que estar en la misma red. |
+| Una Kindle con acceso SSH | Una Kindle con jailbreak que corra un servidor SSH, por ejemplo el de KOReader (escucha en el puerto **2222**). El host y la Kindle tienen que estar en la misma red. |
 | Una llave SSH dedicada | Ya autorizada en la Kindle, con permisos `600` o `400`. |
 
 ## Instalación
@@ -87,7 +86,7 @@ Después editalo:
 | `retryBackoffMinutes` | | `[1, 2, 4, 8, 15]` | Espera antes de cada reintento, en minutos. Una lista no vacía de enteros positivos. |
 | `deferredRetryMs` | | `7200000` | Cuando AO3 sigue respondiendo `429` pasado `giveUpAfterMs`, el pedido se guarda y se reintenta con esta frecuencia (2 h). Ver [Cola de reintentos](#cola-de-reintentos). |
 | `deferredGiveUpAfterMs` | | `86400000` | Un pedido diferido por el límite de AO3 se abandona cuando su próximo reintento caería más allá de este tiempo desde que se encoló por primera vez (24 h). |
-| `dailyCheckTime` | | `"12:00"` | Hora de la revisión diaria de actualizaciones, `"HH:MM"` (24 h), en **UTC**, no en la hora local de la Mac. El valor por defecto `"12:00"` UTC son las 09:00 en Argentina (UTC−3); para otra zona, sumá o restá su diferencia. Un valor inválido (por ejemplo `"9:00"` o `"24:00"`) **no** frena el demonio, a diferencia de los otros campos: deja un aviso en el log y desactiva solo la revisión diaria hasta que lo arregles y reinicies. Ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones). |
+| `dailyCheckTime` | | `"12:00"` | Hora de la revisión diaria de actualizaciones, `"HH:MM"` (24 h), en **UTC**, no en la hora local del host. El valor por defecto `"12:00"` UTC son las 09:00 en Argentina (UTC−3); para otra zona, sumá o restá su diferencia. Un valor inválido (por ejemplo `"9:00"` o `"24:00"`) **no** frena el demonio, a diferencia de los otros campos: deja un aviso en el log y desactiva solo la revisión diaria hasta que lo arregles y reinicies. Ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones). |
 | `dailyCheckPauseMs` | | `60000` | Pausa entre dos fics revisados en una misma corrida (1 min), para no golpear AO3 de golpe. Un entero no negativo. |
 | `dailyCheckStatePath` | | `~/.bookcarrier/daily-check.json` | Archivo de estado de la revisión diaria (cuándo empezó la última, fics que faltan revisar, fics en los que la cola se rindió). Un `~` inicial se expande. |
 
@@ -103,119 +102,16 @@ Volvé a correr `pnpm build` después de cambiar el código. Se detiene con `Ctr
 
 Al arrancar, el demonio verifica que `fanficfare`, `scp` y `ssh` se encuentren en el `PATH`. Si falta alguno, registra un error que lo nombra (junto con el `PATH` en el que buscó), pero arranca igual.
 
-Para dejarlo corriendo en segundo plano, instalalo como LaunchAgent (sección siguiente) en lugar de usar `pnpm start`.
+Para dejarlo corriendo en segundo plano, usá un host (sección siguiente) en lugar de `pnpm start`.
 
-### 4. Ejecutalo como LaunchAgent
+### 4. Ejecutalo 24/7: elegí un host
 
-El repo trae un plist de plantilla, [`launchd/com.codebymaribel.bookcarrier.plist`](./launchd/com.codebymaribel.bookcarrier.plist). Arranca el demonio al iniciar sesión (`RunAtLoad`), lo relanza si se cae pero no después de una salida limpia (`KeepAlive: { SuccessfulExit: false }`), espera 10 s entre relanzamientos (`ThrottleInterval`) y escribe sus logs en `~/Library/Logs/Bookcarrier/`.
+`pnpm start` alcanza para probarlo, pero se detiene al cerrar la terminal. Para dejarlo corriendo, y que vuelva a arrancar después de un reinicio o de una caída, corrélo en un **host**: una configuración que arranca, supervisa y registra el demonio en tu sistema. El demonio no depende de ninguno; [`hosts/README.md`](./hosts/README.md) es el contrato que tiene que cumplir un host y lista los disponibles:
 
-`bin/bookcarrierctl install` lo instala por vos: copia la plantilla a `~/Library/LaunchAgents/`, completa las rutas absolutas del repo y de tu carpeta personal (launchd no expande `~` ni `$HOME`), crea la carpeta de logs, valida el plist con `plutil -lint` y lo carga. No hay que editar nada a mano.
+- [macOS](./hosts/macos/README.es.md): un LaunchAgent, más el panel de control `bookcarrierctl` y un ítem en la barra de menú (SwiftBar).
+- [Termux](./hosts/termux/README.es.md): un TV box Android (probado en una Mi Box S), supervisado por runit, arrancado al iniciar por Termux:Boot y desplegado desde tu máquina de desarrollo con `hosts/termux/bin/box`.
 
-```bash
-brew install node@24          # ruta estable: /opt/homebrew/opt/node@24/bin/node
-pnpm build                    # install necesita dist/index.js
-bin/bookcarrierctl install
-bin/bookcarrierctl status     # Bookcarrier: running (PID 30046) · 0 in retry queue
-```
-
-- Si falta Node 24 o `dist/index.js`, `install` te dice cuál y qué correr, y no escribe nada.
-- Si volvés a correr `install`, reemplaza el plist instalado por una copia nueva de la plantilla y recarga el job: así se aplican los cambios a la plantilla. Si el plist nuevo no es válido, no se cambia nada.
-- `bookcarrierctl uninstall` descarga el job y borra el plist. Conserva los logs, la cola y el spool.
-
-`bookcarrierctl` no tiene un bin de npm (tiene que andar sin Node en el `PATH`, para la barra de menú). Para correrlo desde cualquier lado, hacé un symlink en una carpeta que esté en tu `PATH`, o agregá el `bin/` del repo a tu `PATH`:
-
-```bash
-ln -s "$PWD/bin/bookcarrierctl" ~/bin/bookcarrierctl    # desde la raíz del repo; ~/bin tiene que estar en tu PATH
-# o, en ~/.zshrc:
-export PATH="/ruta/absoluta/a/bookcarrier/bin:$PATH"
-```
-
-Anda desde cualquier carpeta y a través de un symlink. En el resto de este README aparece como `bookcarrierctl`; todos sus comandos están en [Panel de control](#panel-de-control).
-
-Algunas cosas para tener en cuenta:
-
-- **No saques la entrada `EnvironmentVariables.PATH`.** launchd les da a sus procesos un `PATH` casi vacío, y los subprocesos lo heredan. Sin el prefijo de Homebrew, `fanficfare` no se encuentra y cada descarga falla como si la configuración estuviera rota. La verificación de arranque de arriba lo registra si eso pasa.
-- **La ruta de node es la de Homebrew con versión** (`/opt/homebrew/opt/node@24/bin/node`): sobrevive a las actualizaciones de parche y no salta de versión mayor. La ruta de nvm incluye la versión de parche y se rompe al actualizar.
-- **Editá la plantilla de `launchd/`, no la copia instalada**: `install` sobrescribe `~/Library/LaunchAgents/com.codebymaribel.bookcarrier.plist`.
-- Solo una instancia puede escuchar el bot: detené cualquier `pnpm start` antes de instalar el LaunchAgent.
-- Logs: un solo archivo, `~/Library/Logs/Bookcarrier/bookcarrier.log` (sin rotación), con las líneas INFO, WARN y ERROR del demonio en orden. `bookcarrierctl logs` muestra sus últimas líneas. Una instalación de antes del log único sigue escribiendo en los viejos `bookcarrier.out.log` y `bookcarrier.err.log` hasta que volvés a correr `bookcarrierctl install`; los archivos viejos no se borran.
-
-### 5. Reiniciá el daemon
-
-El daemon lee `~/.bookcarrier/config.json` y carga `dist/` solo al arrancar, así que necesita un reinicio después de cualquier cambio. Qué correr depende de qué cambiaste:
-
-| Cambiaste | Corré |
-| --- | --- |
-| El código (`src/`) | `pnpm build` y después `bookcarrierctl restart` |
-| `~/.bookcarrier/config.json` | `bookcarrierctl restart` (no hace falta build) |
-| La plantilla del plist (`launchd/…plist`) | `bookcarrierctl install` |
-
-`restart` frena el proceso que está corriendo y lo arranca de nuevo. Si cambiaste la plantilla no alcanza, porque launchd se queda con la copia que cargó; `install` escribe un plist nuevo y recarga el job.
-
-Fijate que haya vuelto a arrancar:
-
-```bash
-bookcarrierctl status     # Bookcarrier: running (PID 30046) · 0 in retry queue
-bookcarrierctl logs       # últimas 50 líneas de bookcarrier.log
-```
-
-`running` con un PID quiere decir que está andando. Si dice `crashed` o `stopped`, las últimas líneas `WARN`/`ERROR` de `bookcarrier.log` dicen por qué (por ejemplo, un error de configuración nombra el campo).
-
-Si lo corrés con `pnpm start`, frenalo con `Ctrl+C` y corré `pnpm start` de nuevo.
-
-## Panel de control
-
-`bin/bookcarrierctl` es lo único que habla con `launchctl` para Bookcarrier, y el ítem de la barra de menú solo llama a `bookcarrierctl`. Es Bash pelado y no necesita Node. En [Ejecutalo como LaunchAgent](#4-ejecutalo-como-launchagent) está cómo ponerlo en tu `PATH`.
-
-| Comando | Qué hace | Salida |
-|---|---|---|
-| `status [--porcelain]` | El estado (`running` con su PID, `stopped`, `crashed` con el último código de salida, `not-loaded`, `not-installed`) y la cantidad de pedidos en la cola de reintentos, separados entre los que esperan descargarse y los que esperan enviarse (`2 in retry queue (1 to download, 1 to send)`). `--porcelain` imprime líneas `state=`, `pid=`, `last_exit=`, `queue_items=`, `queue_download=` y `queue_send=` para scripts (`-` cuando no hay valor, `?` en los conteos de la cola cuando no se puede leer el archivo). | 0 si está corriendo, 3 si no |
-| `start` | Arranca el demonio (carga el job si no está cargado). Si ya está corriendo, lo dice y no hace nada. | 0 / 1 |
-| `stop` | Manda SIGTERM, así el demonio sale limpio y launchd no lo relanza hasta `bookcarrierctl start`. Espera hasta 15 s; si sigue corriendo, lo dice y sale con 1. Nunca manda SIGKILL. | 0 / 1 |
-| `restart` | Frena el demonio y lo arranca de nuevo, por ejemplo después de `pnpm build` (carga el job si no está cargado). | 0 / 1 |
-| `install` | Instala el LaunchAgent y lo carga; volvé a correrlo para aplicar cambios a la plantilla (ver [Ejecutalo como LaunchAgent](#4-ejecutalo-como-launchagent)). | 0 / 1 |
-| `uninstall` | Descarga el job y borra su plist. Conserva los logs, la cola y el spool. | 0 / 1 |
-| `logs [-f]` | Las últimas 50 líneas de `bookcarrier.log`. `-f` (o `--follow`) lo sigue hasta `Ctrl+C`. | la de `tail` |
-| `menubar install <carpeta>` | Instala el plugin de SwiftBar en `<carpeta>` (ver abajo). | 0 / 1 |
-| `help` | Muestra el uso. | 0 |
-
-Un comando u opción desconocidos muestran el uso y salen con 2. Si el LaunchAgent no está instalado, `start`, `stop` y `restart` salen con 1 y `Bookcarrier is not installed. Run: bookcarrierctl install`.
-
-> Los mensajes de `bookcarrierctl` y del menú están en inglés, como los del bot.
-
-**`queuePath` propio:** `bookcarrierctl` y la barra de menú leen la cola de `~/.bookcarrier/queue.json`. Si configuraste `queuePath` en `config.json`, definí también `BOOKCARRIER_QUEUE_FILE` con la misma ruta (no lee `config.json`).
-
-Por debajo usa `launchctl list`, `bootstrap`, `bootout`, `kickstart [-k]` y `kill SIGTERM` sobre `gui/$(id -u)/com.codebymaribel.bookcarrier`, así que siguen andando a mano si alguna vez los necesitás.
-
-### Barra de menú (SwiftBar)
-
-[SwiftBar](https://github.com/swiftbar/SwiftBar) muestra el estado del demonio en la barra de menú y te deja arrancarlo o frenarlo con un clic.
-
-1. `brew install swiftbar`
-2. Abrí SwiftBar y elegí una carpeta de plugins cuando te la pida (por ejemplo `~/SwiftBarPlugins`).
-3. Instalá el plugin en esa carpeta:
-
-   ```bash
-   bookcarrierctl menubar install ~/SwiftBarPlugins
-   ```
-
-   Escribe ahí `bookcarrier.10s.sh`, con la ruta de este repo completada. Volvé a correrlo si movés el repo.
-
-El ícono tiene un símbolo distinto para cada estado, así que no depende del color:
-
-| Estado | Ícono | Primera línea del menú | Acciones |
-|---|---|---|---|
-| Corriendo | libro relleno (`book.fill`) | `Running · PID 30046` | Stop, Restart |
-| Frenado o no cargado | libro con contorno (`book`) | `Stopped` | Start |
-| Caído | triángulo de advertencia (`exclamationmark.triangle.fill`) | `Crashed (last exit 9) — launchd will retry` | Start |
-| No instalado | libro cerrado (`book.closed`) | `Not installed` | Install |
-| `bookcarrierctl` falta o falla | signo de pregunta (`questionmark.circle`) | el error | ninguna |
-
-- La segunda línea muestra la cola de reintentos separada por etapa: `Retry queue: 1 to download · 1 to send` (siempre las dos partes, aunque una sea 0), `Retry queue: empty` cuando no tiene pedidos, o `Retry queue unreadable`.
-- Las acciones corren el comando de `bookcarrierctl` correspondiente en segundo plano (sin ventana de Terminal) y refrescan el menú enseguida.
-- Todos los menús tienen además **Open logs** (`bookcarrier.log` en Console), **Open spool folder** (`~/.bookcarrier/spool` en Finder) y **Open queue file**.
-- El plugin se refresca cada 10 segundos (el `10s` de su nombre). Un comando de `bookcarrierctl` que cambia el estado, corrido en la terminal, también lo refresca en el momento.
-- Para que SwiftBar arranque al iniciar sesión, usá su propia opción "Launch at login".
+Solo puede haber **una** instancia escuchando un bot a la vez: frená el host viejo antes de arrancar uno nuevo.
 
 ## Cómo se usa
 
@@ -273,7 +169,7 @@ El nombre en la Kindle es el del archivo, con los caracteres que la partición F
 
 ## Comandos del bot
 
-Tres comandos te dejan ver y manejar lo que hace el bot sin abrir la Mac. El texto que sigue al comando se ignora (`/list@tu_bot` también anda); cualquier otro texto, incluso un comando desconocido, se trata como antes. No hacen ningún pedido a AO3 ni tocan la Kindle.
+Tres comandos te dejan ver y manejar lo que hace el bot sin abrir la máquina donde corre. El texto que sigue al comando se ignora (`/list@tu_bot` también anda); cualquier otro texto, incluso un comando desconocido, se trata como antes. No hacen ningún pedido a AO3 ni tocan la Kindle.
 
 | Comando | Qué hace |
 |---|---|
@@ -282,7 +178,7 @@ Tres comandos te dejan ver y manejar lo que hace el bot sin abrir la Mac. El tex
 | `/status` | Un resumen corto: cuántos fics seguís, la cola de reintentos por etapa (`Retry queue: 1 to download · 2 to send`), si el diferimiento por el límite de AO3 está activo y hasta cuándo, y la última y la próxima revisión diaria (o que una está corriendo o en pausa, con los fics que faltan). |
 
 - `/drop` solo deja de seguir. **Nunca toca la cola de reintentos**: una actualización de ese fic que ya esté esperando ahí se entrega igual.
-- Toda hora que muestran estos comandos está en la **hora local de la Mac** (por ejemplo `today 09:00`), no en UTC como `dailyCheckTime`.
+- Toda hora que muestran estos comandos está en la **hora local de la máquina donde corre el demonio** (por ejemplo `today 09:00`), no en UTC como `dailyCheckTime`. En el host Termux, comprobalo una vez con `/status` (ver la guía de Termux).
 - El menú de comandos (la lista que aparece al escribir `/`) se registra **solo en tu chat** con el bot, cada vez que arranca el demonio. Si ese registro falla, queda un aviso en el log y los comandos siguen andando si los escribís.
 - **¿Soltaste un fic por error?** Volvé a mandar su link y tocá **Follow**.
 
@@ -291,7 +187,7 @@ Tres comandos te dejan ver y manejar lo que hace el bot sin abrir la Mac. El tex
 Una vez por día el bot mira cada fic que seguís y, si alguno tiene capítulos nuevos, lo descarga y lo manda a la Kindle, sin que hagas nada.
 
 - **Cuándo:** todos los días a la hora `dailyCheckTime`, en **UTC** (por defecto `"12:00"`, que son las 09:00 en Argentina). Como máximo una revisión por día UTC.
-- **Recuperación:** si la Mac estaba dormida o el demonio apagado a esa hora, la revisión arranca apenas la Mac despierta o el demonio arranca (unos 15 minutos después de despertar, como mucho), una sola vez. Sin archivo de estado y con la hora ya pasada hoy, corre en el acto.
+- **Recuperación:** si el host estaba dormido o el demonio apagado a esa hora, la revisión arranca apenas el host despierta o el demonio arranca (unos 15 minutos después de despertar, como mucho), una sola vez. Sin archivo de estado y con la hora ya pasada hoy, corre en el acto.
 - **Cómo:** a cada fic seguido se le piden solo los metadatos (sin capítulos, sin archivo), uno tras otro con `dailyCheckPauseMs` de pausa. El EPUB se descarga solo cuando AO3 muestra más capítulos de los que tenés. Ver [docs/fanficfare.md](docs/fanficfare.md).
 
 | Lo que encuentra la revisión | Qué pasa |
@@ -392,7 +288,7 @@ src/              una carpeta por contexto (bounded context); cada una expone un
     messages.ts     los textos de los "dejar de seguir" automáticos (completo, borrado)
   commands/       los comandos /list, /drop y /status del dueño: respuestas en texto plano y botones de /drop abstractos
     commands.ts     list, drop y status, de solo lectura sobre los follows, la cola de reintentos y la revisión diaria
-    format.ts       horarios en la hora local de la Mac, partir mensajes bajo el límite de Telegram
+    format.ts       horarios en la hora local del host, partir mensajes bajo el límite de Telegram
     messages.ts     los textos de los tres comandos y del menú de comandos
   documents/      documentos enviados al bot como archivo
     flow.ts         el flujo de documentos (orquestación), incluida la pregunta Replace/Cancel
@@ -413,11 +309,10 @@ src/              una carpeta por contexto (bounded context); cada una expone un
   shared/         config.ts (carga y valida ~/.bookcarrier/config.json), logger.ts,
                   json-file.ts (lectura/escritura atómica de un JSON con versión, compartida por la cola y los fics seguidos),
                   subprocess.ts (utilidades de los wrappers de subprocesos), messages.ts (texto genérico)
-test/             tests con Vitest de bookcarrierctl, el plist de launchd y la plantilla de SwiftBar
 docs/specs/       las especificaciones (ver abajo)
-launchd/          plist de plantilla para el LaunchAgent
-bin/              bookcarrierctl, el script del panel de control
-swiftbar/         plantilla del plugin de SwiftBar para la barra de menú
+hosts/            lo propio de cada sistema que corre el demonio; README.md es el contrato de hosts
+  macos/          plist del LaunchAgent, bookcarrierctl, plugin de SwiftBar y sus tests
+  termux/         servicio de runit, script de Termux:Boot, bookcarrierctl y box (despliegue), y sus tests
 ```
 
 ## Desarrollo
@@ -446,6 +341,7 @@ El proyecto se construye primero con especificaciones. Cada feature tiene su car
 | 5   | Botón “Follow” y seguimiento de capítulos                     | ✅ Hecha        |
 | 6   | Revisión diaria de capítulos nuevos                           | ✅ Hecha        |
 | 7   | Comandos `/list`, `/drop`, `/status`                          | ✅ Hecha        |
+| 8   | Correr en cualquier host; host Termux para un TV box Android  | 🚧 En curso     |
 
 ## Limitaciones conocidas
 
@@ -455,7 +351,7 @@ El proyecto se construye primero con especificaciones. Cada feature tiene su car
 - Solo se soportan works individuales de AO3 (no series ni colecciones).
 - Los documentos enviados como archivo tienen un límite de 20 MB (el límite de descarga de la Bot API) y no se reintentan: si la Kindle no responde, hay que volver a mandar el archivo.
 - Un documento se valida solo por su extensión; no se revisa su contenido.
-- Los archivos de log en `~/Library/Logs/Bookcarrier/` no se rotan.
+- El demonio no escribe archivos de log: el host captura su salida, y el proyecto no la rota. En macOS el único archivo de log nunca se rota; en Termux se aplica la rotación por defecto de `svlogd`.
 
 ## Una nota sobre AO3
 

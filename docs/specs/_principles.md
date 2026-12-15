@@ -24,7 +24,7 @@ Rules that apply to every feature. Each spec references them instead of repeatin
 - Pauses between requests to AO3 and backoff on 429 errors.
 - The bot only responds to the owner's Telegram ID (@Maribel).
 - Token, IP and SSH key path live in a config file outside the repo; the repo only contains generic values (`config.example`).
-- Automatic startup with launchd, plus logs.
+- Automatic startup and supervision by the host (see `hosts/`), plus logs.
 - Uploads to the Kindle tolerate it being asleep or off the network.
 - Performance and scalability first: no unnecessary polling or blocking work on the main loop (I/O and subprocesses are always async).
 

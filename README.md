@@ -25,20 +25,19 @@ phone ──send file──▶ Telegram bot ──▶ Bookcarrier ──getFile�
 - Tells you, in the chat, whether it was delivered or exactly what failed.
 - If the failure is transient (AO3 down or rate-limiting, the Kindle's Wi-Fi asleep), it **keeps the request in a persistent queue and retries it on its own** for up to 30 minutes; if AO3 is still rate-limiting (`429`) by then, it keeps the request and tries again every 2 hours for up to 24 hours (see [Retry queue](#retry-queue)). Documents are **not** retried: if the Kindle is unreachable, you send the file again.
 
-- Can run as a macOS LaunchAgent: it starts at login and comes back on its own if it crashes (see [Run as a LaunchAgent](#4-run-as-a-launchagent)).
-- Has a control panel: `bookcarrierctl` in the terminal and a menu bar item (SwiftBar) to start, stop and check the daemon (see [Control panel](#control-panel)).
+- Runs 24/7 on the host you choose: a macOS LaunchAgent with a control panel and menu bar item, or an Android TV box under Termux; it starts on its own and comes back if it crashes (see [Run it 24/7: choose a host](#4-run-it-247-choose-a-host)).
 - Only answers **you**: messages from any other Telegram account are ignored without a reply.
 
 ## Requirements
 
 | What                                                 | Notes                                                                                                                                             |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS                                                | Developed and tested on macOS (Apple Silicon).                                                                                                    |
-| Node 24.15+                                          | `nvm use` reads `.nvmrc` for development; the LaunchAgent uses Homebrew's `node@24` (`brew install node@24`).                                     |
+| A host to run it on                                  | Any system that meets the [host contract](./hosts/README.md): macOS ([guide](./hosts/macos/README.md)) or an Android TV box with Termux ([guide](./hosts/termux/README.md)). |
+| Node 24.15+                                          | `nvm use` reads `.nvmrc` for development; each host says how to get Node 24 (macOS: Homebrew's `node@24`; Termux: `nodejs-lts`).                               |
 | [pnpm](https://pnpm.io)                              |                                                                                                                                                   |
-| [FanFicFare](https://github.com/JimmXinu/FanFicFare) | `brew install fanficfare`                                                                                                                         |
+| [FanFicFare](https://github.com/JimmXinu/FanFicFare) | `brew install fanficfare` on macOS, `pip install fanficfare` on Termux; it has to be on the host's `PATH`.                                        |
 | A Telegram bot                                       | Create one with [@BotFather](https://t.me/BotFather) and keep its token.                                                                          |
-| A Kindle with SSH access                             | A jailbroken Kindle running an SSH server, for example KOReader's (listens on port **2222**). The Mac and the Kindle must be on the same network. |
+| A Kindle with SSH access                             | A jailbroken Kindle running an SSH server, for example KOReader's (listens on port **2222**). The host and the Kindle must be on the same network. |
 | A dedicated SSH key                                  | Already authorized on the Kindle, with permissions `600` or `400`.                                                                                |
 
 ## Setup
@@ -85,7 +84,7 @@ Then edit it:
 | `retryBackoffMinutes`  |          | `[1, 2, 4, 8, 15]`                                                                                              | Wait before each retry, in minutes. A non-empty list of positive integers.                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `deferredRetryMs`      |          | `7200000`                                                                                                       | When AO3 keeps answering `429` past `giveUpAfterMs`, the request is kept and retried this often (2 h). See [Retry queue](#retry-queue).                                                                                                                                                                                                                                                                                                                                     |
 | `deferredGiveUpAfterMs` |          | `86400000`                                                                                                      | A request deferred by AO3's rate limit is abandoned once its next retry would land later than this after it was first enqueued (24 h).                                                                                                                                                                                                                                                                                                                                      |
-| `dailyCheckTime` | | `"12:00"` | Time of day of the daily update check, `"HH:MM"` (24 h), in **UTC**, not the Mac's local time. The default `"12:00"` UTC is 09:00 in Argentina (UTC−3); for another zone, add or subtract its offset. An invalid value (for example `"9:00"` or `"24:00"`) does **not** stop the daemon, unlike the other fields: it logs a warning and disables only the daily check until you fix it and restart. See [Daily update check](#daily-update-check). |
+| `dailyCheckTime` | | `"12:00"` | Time of day of the daily update check, `"HH:MM"` (24 h), in **UTC**, not the host's local time. The default `"12:00"` UTC is 09:00 in Argentina (UTC−3); for another zone, add or subtract its offset. An invalid value (for example `"9:00"` or `"24:00"`) does **not** stop the daemon, unlike the other fields: it logs a warning and disables only the daily check until you fix it and restart. See [Daily update check](#daily-update-check). |
 | `dailyCheckPauseMs` | | `60000` | Pause between two fics checked in one run (1 min), so AO3 is not hit in a burst. A non-negative integer. |
 | `dailyCheckStatePath` | | `~/.bookcarrier/daily-check.json` | Daily check state file (when the last check started, fics still to check, fics the queue gave up on). A leading `~` is expanded. |
 
@@ -101,117 +100,16 @@ Run `pnpm build` again after changing the code. Stop it with `Ctrl+C` (a clean e
 
 At startup the daemon checks that `fanficfare`, `scp` and `ssh` can be found on the `PATH`. If one is missing it logs an error naming it (and the `PATH` it searched), but it still starts.
 
-To keep it running in the background, install it as a LaunchAgent (next section) instead of using `pnpm start`.
+To keep it running in the background, use a host (next section) instead of `pnpm start`.
 
-### 4. Run as a LaunchAgent
+### 4. Run it 24/7: choose a host
 
-The repo ships a template plist, [`launchd/com.codebymaribel.bookcarrier.plist`](./launchd/com.codebymaribel.bookcarrier.plist). It starts the daemon at login (`RunAtLoad`), relaunches it if it crashes but not after a clean exit (`KeepAlive: { SuccessfulExit: false }`), waits 10 s between relaunches (`ThrottleInterval`) and writes its logs to `~/Library/Logs/Bookcarrier/`.
+`pnpm start` is enough to try it, but it stops when you close the terminal. To keep it running, and to start it again after a reboot or a crash, run it on a **host**: a setup that starts, supervises and logs the daemon on your system. The daemon does not depend on any one of them; [`hosts/README.md`](./hosts/README.md) is the contract a host must meet and lists the available ones:
 
-`bin/bookcarrierctl install` installs it for you: it copies the template to `~/Library/LaunchAgents/`, fills in the absolute paths of the repo and your home (launchd does not expand `~` or `$HOME`), creates the log folder, validates the plist with `plutil -lint` and loads it. Nothing to edit by hand.
+- [macOS](./hosts/macos/README.md): a LaunchAgent, plus the `bookcarrierctl` control panel and a menu bar item (SwiftBar).
+- [Termux](./hosts/termux/README.md): an Android TV box (tested on a Mi Box S), supervised by runit, started at boot by Termux:Boot, deployed from your dev machine with `hosts/termux/bin/box`.
 
-```bash
-brew install node@24          # stable path: /opt/homebrew/opt/node@24/bin/node
-pnpm build                    # install needs dist/index.js
-bin/bookcarrierctl install
-bin/bookcarrierctl status     # Bookcarrier: running (PID 30046) · 0 in retry queue
-```
-
-- If Node 24 or `dist/index.js` is missing, `install` says which one and what to run, and writes nothing.
-- Running `install` again replaces the installed plist with a fresh copy of the template and reloads the job: that is how you apply changes to the template. If the new plist is not valid, nothing is changed.
-- `bookcarrierctl uninstall` unloads the job and deletes the plist. It keeps the logs, the queue and the spool.
-
-There is no npm bin for `bookcarrierctl` (it has to work without Node on the `PATH`, for the menu bar). To run it from anywhere, symlink it into a folder on your `PATH`, or add the repo's `bin/` to your `PATH`:
-
-```bash
-ln -s "$PWD/bin/bookcarrierctl" ~/bin/bookcarrierctl    # from the repo root; ~/bin must be on your PATH
-# or, in ~/.zshrc:
-export PATH="/absolute/path/to/bookcarrier/bin:$PATH"
-```
-
-It works from any directory and through a symlink. The rest of this README calls it `bookcarrierctl`; all its commands are in [Control panel](#control-panel).
-
-A few things worth knowing:
-
-- **Keep the `EnvironmentVariables.PATH` entry.** launchd gives its jobs almost no `PATH`, and child processes inherit it. Without Homebrew's prefix, `fanficfare` cannot be found and every download fails as if the configuration were broken. The startup check above logs it if that happens.
-- **The node path is the versioned Homebrew one** (`/opt/homebrew/opt/node@24/bin/node`): it survives patch upgrades and does not jump major versions. The nvm path includes the patch version and breaks on update.
-- **Edit the template in `launchd/`, not the installed copy**: `install` overwrites `~/Library/LaunchAgents/com.codebymaribel.bookcarrier.plist`.
-- Only one instance can poll the bot: stop any `pnpm start` before installing the LaunchAgent.
-- Logs: one file, `~/Library/Logs/Bookcarrier/bookcarrier.log` (no rotation), with the daemon's INFO, WARN and ERROR lines in order. `bookcarrierctl logs` shows its last lines. An install from before the single log keeps writing to the old `bookcarrier.out.log` and `bookcarrier.err.log` until you run `bookcarrierctl install` again; the old files are not deleted.
-
-### 5. Restart the daemon
-
-The daemon reads `~/.bookcarrier/config.json` and loads `dist/` only at startup, so it needs a restart after any change. What to run depends on what changed:
-
-| You changed                            | Run                                         |
-| -------------------------------------- | ------------------------------------------- |
-| The code (`src/`)                      | `pnpm build`, then `bookcarrierctl restart` |
-| `~/.bookcarrier/config.json`           | `bookcarrierctl restart` (no build needed)  |
-| The plist template (`launchd/…plist`)  | `bookcarrierctl install`                    |
-
-`restart` stops the running process and starts it again. After a template change it is not enough, because launchd keeps the copy it loaded; `install` writes a fresh plist and reloads the job.
-
-Check that it came back up:
-
-```bash
-bookcarrierctl status     # Bookcarrier: running (PID 30046) · 0 in retry queue
-bookcarrierctl logs       # last 50 lines of bookcarrier.log
-```
-
-`running` with a PID means it is up. If it says `crashed` or `stopped` instead, the last `WARN`/`ERROR` lines of `bookcarrier.log` say why (for example, a config error names the field).
-
-If you run it with `pnpm start` instead, stop it with `Ctrl+C` and run `pnpm start` again.
-
-## Control panel
-
-`bin/bookcarrierctl` is the only thing that talks to `launchctl` for Bookcarrier, and the menu bar item only calls `bookcarrierctl`. It is plain Bash and needs no Node. See [Run as a LaunchAgent](#4-run-as-a-launchagent) to put it on your `PATH`.
-
-| Command                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Exit                      |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| `status [--porcelain]`     | The state (`running` with its PID, `stopped`, `crashed` with the last exit status, `not-loaded`, `not-installed`) and the number of items in the retry queue, split into those waiting to download and those waiting to send (`2 in retry queue (1 to download, 1 to send)`). `--porcelain` prints `state=`, `pid=`, `last_exit=`, `queue_items=`, `queue_download=` and `queue_send=` lines for scripts (`-` when there is no value, `?` for the queue counts when the queue file cannot be read). | 0 if running, 3 otherwise |
-| `start`                    | Starts the daemon (loads the job if it is not loaded). If it is already running, says so and does nothing.                                                                                                                                                                                                                                                                                                                                                                                          | 0 / 1                     |
-| `stop`                     | Sends SIGTERM, so the daemon exits cleanly and launchd does not relaunch it until `bookcarrierctl start`. Waits up to 15 s; if it is still running, says so and exits 1. Never sends SIGKILL.                                                                                                                                                                                                                                                                                                       | 0 / 1                     |
-| `restart`                  | Stops and starts the daemon again, for example after `pnpm build` (loads the job if it is not loaded).                                                                                                                                                                                                                                                                                                                                                                                              | 0 / 1                     |
-| `install`                  | Installs the LaunchAgent and loads it; run it again to apply template changes (see [Run as a LaunchAgent](#4-run-as-a-launchagent)).                                                                                                                                                                                                                                                                                                                                                                | 0 / 1                     |
-| `uninstall`                | Unloads the job and deletes its plist. Keeps the logs, the queue and the spool.                                                                                                                                                                                                                                                                                                                                                                                                                     | 0 / 1                     |
-| `logs [-f]`                | The last 50 lines of `bookcarrier.log`. `-f` (or `--follow`) keeps following it until `Ctrl+C`.                                                                                                                                                                                                                                                                                                                                                                                                     | `tail`'s                  |
-| `menubar install <folder>` | Installs the SwiftBar plugin into `<folder>` (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                           | 0 / 1                     |
-| `help`                     | Prints the usage.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 0                         |
-
-An unknown command or option prints the usage and exits 2. When the LaunchAgent is not installed, `start`, `stop` and `restart` exit 1 with `Bookcarrier is not installed. Run: bookcarrierctl install`.
-
-**Custom `queuePath`:** `bookcarrierctl` and the menu bar read the queue from `~/.bookcarrier/queue.json`. If you set `queuePath` in `config.json`, also set `BOOKCARRIER_QUEUE_FILE` to the same path (it does not read `config.json`).
-
-Under the hood it uses `launchctl list`, `bootstrap`, `bootout`, `kickstart [-k]` and `kill SIGTERM` on `gui/$(id -u)/com.codebymaribel.bookcarrier`, so those still work by hand if you ever need them.
-
-### Menu bar (SwiftBar)
-
-[SwiftBar](https://github.com/swiftbar/SwiftBar) shows the daemon's state in the menu bar and lets you start or stop it with a click.
-
-1. `brew install swiftbar`
-2. Open SwiftBar and choose a plugin folder when it asks (for example `~/SwiftBarPlugins`).
-3. Install the plugin into that folder:
-
-   ```bash
-   bookcarrierctl menubar install ~/SwiftBarPlugins
-   ```
-
-   It writes `bookcarrier.10s.sh` there, with this repo's path filled in. Run it again if you move the repo.
-
-The icon has a different symbol for each state, so it does not depend on color:
-
-| State                               | Icon                                               | First menu line                              | Actions       |
-| ----------------------------------- | -------------------------------------------------- | -------------------------------------------- | ------------- |
-| Running                             | filled book (`book.fill`)                          | `Running · PID 30046`                        | Stop, Restart |
-| Stopped or not loaded               | outlined book (`book`)                             | `Stopped`                                    | Start         |
-| Crashed                             | warning triangle (`exclamationmark.triangle.fill`) | `Crashed (last exit 9) — launchd will retry` | Start         |
-| Not installed                       | closed book (`book.closed`)                        | `Not installed`                              | Install       |
-| `bookcarrierctl` missing or failing | question mark (`questionmark.circle`)              | the error                                    | none          |
-
-- The second line shows the retry queue split by stage: `Retry queue: 1 to download · 1 to send` (both parts always, even when one is 0), `Retry queue: empty` when it has no items, or `Retry queue unreadable`.
-- Actions run the matching `bookcarrierctl` command in the background (no Terminal window) and refresh the menu right after.
-- Every menu also has **Open logs** (`bookcarrier.log` in Console), **Open spool folder** (`~/.bookcarrier/spool` in Finder) and **Open queue file**.
-- The plugin refreshes every 10 seconds (the `10s` in its name). A state-changing `bookcarrierctl` command run in the terminal also refreshes it at once.
-- To start SwiftBar at login, use SwiftBar's own "Launch at login" setting.
+Only **one** instance can poll a bot at a time: stop the old host before starting a new one.
 
 ## Using it
 
@@ -269,7 +167,7 @@ The name on the Kindle is the file's name with the characters the Kindle's FAT32
 
 ## Bot commands
 
-Three commands let you see and manage what the bot is doing without opening the Mac. Text after the command is ignored (`/list@your_bot` works too); any other text, including an unknown command, is handled as before. They make no request to AO3 and never touch the Kindle.
+Three commands let you see and manage what the bot is doing without opening the machine it runs on. Text after the command is ignored (`/list@your_bot` works too); any other text, including an unknown command, is handled as before. They make no request to AO3 and never touch the Kindle.
 
 | Command | What it does |
 | --- | --- |
@@ -278,7 +176,7 @@ Three commands let you see and manage what the bot is doing without opening the 
 | `/status` | A short summary: how many fics you follow, the retry queue by stage (`Retry queue: 1 to download · 2 to send`), whether AO3's rate-limit deferral is active and until when, and the last and next daily check (or that one is running or paused, with the fics left). |
 
 - `/drop` only unfollows. It **never touches the retry queue**: an update of that fic already waiting there is still delivered.
-- Every time these commands show is in the **Mac's local time** (for example `today 09:00`), not UTC like `dailyCheckTime`.
+- Every time these commands show is in the **local time of the machine running the daemon** (for example `today 09:00`), not UTC like `dailyCheckTime`. On the Termux host, check it once with `/status` (see the Termux guide).
 - The command menu (the list that appears when you type `/`) is registered **only in your chat** with the bot, each time the daemon starts. If that registration fails, a warning is logged and the commands still work when typed.
 - **Dropped a fic by mistake?** Send its link again and tap **Follow**.
 
@@ -287,7 +185,7 @@ Three commands let you see and manage what the bot is doing without opening the 
 Once a day the bot looks at every fic you follow and, when one has new chapters, downloads it and sends it to the Kindle, without you doing anything.
 
 - **When:** every day at `dailyCheckTime`, in **UTC** (default `"12:00"`, which is 09:00 in Argentina). At most one check per UTC day.
-- **Catch-up:** if the Mac was asleep or the daemon was down at that time, the check starts as soon as the Mac wakes or the daemon starts (within about 15 minutes after waking), once. With no state file yet and the time already passed today, it runs at once.
+- **Catch-up:** if the host was asleep or the daemon was down at that time, the check starts as soon as the host wakes or the daemon starts (within about 15 minutes after waking), once. With no state file yet and the time already passed today, it runs at once.
 - **How:** each followed fic is asked for its metadata only (no chapters, no file), one after another with `dailyCheckPauseMs` between them. The EPUB is downloaded only when AO3 shows more chapters than the ones you have. See [docs/fanficfare.md](docs/fanficfare.md).
 
 | What the check finds | What happens |
@@ -388,7 +286,7 @@ src/              one folder per bounded context; each exposes an index.ts, the 
     messages.ts     the texts of the automatic unfollows (complete, deleted)
   commands/       the owner's /list, /drop and /status: plain-text replies and abstract drop buttons
     commands.ts     list, drop and status, read-only over follows, the retry queue and the daily check
-    format.ts       times in the Mac's local time, message splitting under Telegram's limit
+    format.ts       times in the host's local time, message splitting under Telegram's limit
     messages.ts     the texts of the three commands and the command menu
   documents/      documents sent to the bot as files
     flow.ts         the document flow (orchestration), including the Replace/Cancel question
@@ -409,11 +307,10 @@ src/              one folder per bounded context; each exposes an index.ts, the 
   shared/         config.ts (loads and validates ~/.bookcarrier/config.json), logger.ts,
                   json-file.ts (atomic, versioned JSON file read/write shared by the queue and the follows),
                   subprocess.ts (helpers for the subprocess wrappers), messages.ts (generic text)
-test/             Vitest tests of bookcarrierctl, the launchd plist and the SwiftBar template
 docs/specs/       the specifications (see below)
-launchd/          template LaunchAgent plist
-bin/              bookcarrierctl, the control panel script
-swiftbar/         SwiftBar menu bar plugin template
+hosts/            what is specific to each system that runs the daemon; README.md is the host contract
+  macos/          LaunchAgent plist, bookcarrierctl, SwiftBar plugin and their tests
+  termux/         runit service, Termux:Boot script, bookcarrierctl and box (deploy), and their tests
 ```
 
 ## Development
@@ -442,6 +339,7 @@ The project is built spec-first. Each feature has its own folder in [`docs/specs
 | 5   | “Follow” button and chapter tracking                  | ✅ Done      |
 | 6   | Daily update check for new chapters                   | ✅ Done      |
 | 7   | `/list`, `/drop`, `/status` commands                  | ✅ Done      |
+| 8   | Run on any host; Termux host for an Android TV box    | 🚧 In progress |
 
 ## Known limitations
 
@@ -451,7 +349,7 @@ The project is built spec-first. Each feature has its own folder in [`docs/specs
 - Only individual AO3 works are supported (no series or collections).
 - Documents sent as files are limited to 20 MB (the Bot API's download limit) and are not retried: if the Kindle is unreachable, the file has to be sent again.
 - A document is validated by its extension only; its content is not checked.
-- The log files under `~/Library/Logs/Bookcarrier/` are not rotated.
+- The daemon writes no log files: its host captures the output, and the project does not rotate it. On macOS the single log file is never rotated; on Termux `svlogd`'s default rotation applies.
 
 ## A note on AO3
 
