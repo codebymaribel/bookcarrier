@@ -176,9 +176,9 @@ describe("e2e daily check (feature 6)", () => {
     expect((await followed())[0]!.chapters).toBe(12);
     expect(w.metaCalls).toEqual(["1"]);
 
-    // the next check finds the queue item: no meta-only run, nothing enqueued again
+    // the next check reads AO3's count (S7) but finds nothing newer than the queued copy: nothing enqueued again
     await nextDay(w);
-    expect(w.metaCalls).toEqual(["1"]);
+    expect(w.metaCalls).toEqual(["1", "1"]);
     expect(w.downloadCalls).toEqual(["1"]);
     expect(w.daemon.queue.items()).toHaveLength(1);
     expect(w.owner).toHaveLength(1);
@@ -192,6 +192,33 @@ describe("e2e daily check (feature 6)", () => {
     await vi.waitFor(async () => expect((await followed())[0]!.chapters).toBe(14));
     expect(w.daemon.queue.items()).toEqual([]);
     expect(w.owner).toHaveLength(2);
+  });
+
+  it("kindle-wait-queue S7: a fic that grows while its copy waits for the Kindle replaces it: one item, full range, one delivery message", async () => {
+    await seedFollows([{ id: "1", chapters: 12 }]);
+    const w = world({ "1": meta("1", 14) });
+    await boot(w);
+    await vi.waitFor(() => expect(w.daemon.queue.items()).toHaveLength(1));
+    await idle(w);
+    const first = w.daemon.queue.items()[0]!;
+
+    w.remote["1"] = meta("1", 17);
+    await nextDay(w);
+    const items = w.daemon.queue.items();
+    expect(items).toHaveLength(1);
+    expect(items[0]!.id).not.toBe(first.id);
+    expect(items[0]).toMatchObject({ stage: "upload", updateFrom: 12, updateTo: 17 });
+    expect(w.owner).toHaveLength(1); // only the first enqueue notice
+    expect(await readdir(cfg.spoolDir)).toEqual([items[0]!.id]);
+
+    w.kindleUp = true;
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+    await vi.waitFor(() =>
+      expect(w.owner.at(-1)).toEqual({ text: messages.deliveredNewChapters("T1", 5), action: { action: "unfollow", workId: "1" } }),
+    );
+    expect(w.owner).toHaveLength(2);
+    expect(w.daemon.queue.items()).toEqual([]);
+    expect(w.uploads).toHaveLength(1);
   });
 
   it("R6.8; criteria 25, 31: an update the queue gave up on is not enqueued again at the same count, and is at a higher one", async () => {

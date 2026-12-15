@@ -65,6 +65,8 @@ export type EnqueueInput = {
   fileName?: string;
   /** The owner already approved overwriting a same-name file (S4): see {@link QueueItem}. */
   overwrite?: true;
+  /** A newer copy replacing one already waiting for the Kindle (S7): inherits the wait, so the owner is not told twice. */
+  waitingForKindle?: true;
 };
 
 export type FailureOptions = {
@@ -169,6 +171,7 @@ export function createQueue(options: QueueOptions): Queue {
         ...(input.remoteFolder !== undefined && { remoteFolder: input.remoteFolder }),
         ...(input.fileName !== undefined && { fileName: input.fileName }),
         ...(input.overwrite === true && { overwrite: true as const }),
+        ...(input.waitingForKindle === true && { waitingForKindle: true as const }),
         attempts: 0,
         firstQueuedAt: at,
         nextAttemptAt: input.deferredUntil ?? at + (backoffFor(0, backoffMs) ?? 0),

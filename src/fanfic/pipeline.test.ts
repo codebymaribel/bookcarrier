@@ -2368,3 +2368,146 @@ describe("queued document already on the Kindle: ask Replace / Keep (kindle-wait
     expect(order).toEqual([`start ${SPOOL}/q-2/x.epub`, `end ${SPOOL}/q-2/x.epub`, `start ${SPOOL}/d-1/Libro.pdf`, `end ${SPOOL}/d-1/Libro.pdf`]);
   });
 });
+
+describe("a followed fic that grows while its older copy waits in the queue (kindle-wait-queue S7)", () => {
+  const NEWMETA: FicMeta = {
+    workId: "65164981",
+    url: LINK,
+    title: "Title",
+    author: "A",
+    chapters: 14,
+    status: "in-progress",
+  };
+  const oldItem = (overrides: Partial<QueueItem> = {}): QueueItem =>
+    queued({ id: "q-1", meta: { ...NEWMETA, chapters: 12 }, ...overrides });
+  const UPDATE = { workId: "65164981", url: LINK, fromChapters: 10, toChapters: 14 };
+
+  function replaceSetup(initial: QueueItem[], overrides: Partial<PipelineDeps> = {}, now?: () => number) {
+    const sent: { text: string; action: unknown }[] = [];
+    const ctx = setup(
+      {
+        download: vi.fn(async () => ({ ...RESULT, meta: NEWMETA })) as unknown as PipelineDeps["download"],
+        follows: { onDelivered: async () => ({ kind: "updated", chapters: 14 }) },
+        ...overrides,
+      },
+      { initial, ...(now !== undefined && { now }) },
+    );
+    const notify = async (text: string, action?: unknown) => void sent.push({ text, action });
+    return { ...ctx, sent, notify };
+  }
+
+  it("checkMeta does not skip a queued upload item whose chapter count is known", async () => {
+    const { pipeline, deps } = replaceSetup([oldItem()]);
+    expect((await pipeline.checkMeta({ workId: "65164981", url: LINK, fallbackTitle: "T" })).kind).toBe("meta");
+    expect(deps.fetchMeta).toHaveBeenCalledOnce();
+  });
+
+  it("more chapters than the queued manual copy → replaced: old spool deleted, ONE item, updateFrom = the follow's count, no wait notice", async () => {
+    const { pipeline, notify, sent, queue, deps } = replaceSetup([oldItem()], {
+      upload: vi.fn().mockRejectedValue(UNREACHABLE),
+    });
+    expect(await pipeline.deliverUpdate(UPDATE, notify)).toEqual({ kind: "queued", ao3Unreachable: false });
+    expect(queue.items()).toEqual([
+      expect.objectContaining({ id: "req-1", stage: "upload", updateFrom: 10, updateTo: 14, meta: NEWMETA }),
+    ]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("q-1");
+    expect(sent).toEqual([]);
+  });
+
+  it("when the Kindle comes back the owner gets ONE delivery message for everything not yet delivered", async () => {
+    const upload = vi.fn().mockRejectedValueOnce(UNREACHABLE).mockResolvedValue(undefined);
+    const { pipeline, notify, sent, queue } = replaceSetup([oldItem()], { upload });
+    await pipeline.deliverUpdate(UPDATE, notify);
+    await pipeline.processDue(queue.items(), notify);
+    expect(queue.items()).toEqual([]);
+    expect(sent).toEqual([
+      { text: messages.deliveredNewChapters("Title", 4), action: { action: "unfollow", workId: "65164981" } },
+    ]);
+  });
+
+  it("an older queued UPDATE keeps its updateFrom and replaces", async () => {
+    const { pipeline, notify, queue } = replaceSetup(
+      [oldItem({ updateFrom: 8, updateTo: 12, replaces: "old.epub" })],
+      { upload: vi.fn().mockRejectedValue(UNREACHABLE) },
+    );
+    await pipeline.deliverUpdate({ ...UPDATE, fromChapters: 10 }, notify);
+    expect(queue.items()).toEqual([
+      expect.objectContaining({ updateFrom: 8, updateTo: 14, replaces: "old.epub" }),
+    ]);
+  });
+
+  it("the Kindle is up: delivers at once, removes the old item and its spool, deletes the replaced file, one message", async () => {
+    const { pipeline, notify, sent, queue, deps } = replaceSetup(
+      [oldItem({ updateFrom: 8, updateTo: 12, replaces: "old.epub" })],
+    );
+    expect(await pipeline.deliverUpdate({ ...UPDATE, fromChapters: 8 }, notify)).toEqual({ kind: "delivered" });
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("q-1");
+    expect(deps.removeFromKindle).toHaveBeenCalledWith("/mnt/us/documents/books/AO3/old.epub", expect.anything());
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each([14, 12, 9])("AO3 has %i chapters, the queued copy 14 or fewer-or-equal → skipped (in-queue)", async (toChapters) => {
+    const item = oldItem({ meta: { ...NEWMETA, chapters: Math.max(toChapters, 12) } });
+    const { pipeline, notify, sent, deps } = replaceSetup([item]);
+    expect(await pipeline.deliverUpdate({ ...UPDATE, toChapters }, notify)).toEqual({ kind: "in-queue" });
+    expect(deps.download).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  it("a queued update compares against updateTo", async () => {
+    const { meta: _meta, ...noMeta } = oldItem({ updateFrom: 10, updateTo: 14 });
+    const { pipeline, notify, deps } = replaceSetup([noMeta]);
+    expect(await pipeline.deliverUpdate(UPDATE, notify)).toEqual({ kind: "in-queue" });
+    expect(deps.download).not.toHaveBeenCalled();
+  });
+
+  it("a download-stage queued item is skipped as before", async () => {
+    const { pipeline, notify, deps, queue } = replaceSetup([queued({ stage: "download" })]);
+    expect(await pipeline.deliverUpdate(UPDATE, notify)).toEqual({ kind: "in-queue" });
+    expect(deps.download).not.toHaveBeenCalled();
+    expect(queue.items()).toHaveLength(1);
+  });
+
+  it("an item already waiting for the Kindle: the new one inherits the wait (no second notice) and goes on at the 30-minute cadence", async () => {
+    let t = 0;
+    const { pipeline, notify, sent, queue } = replaceSetup([oldItem({ waitingForKindle: true, attempts: 7 })], {
+      upload: vi.fn().mockRejectedValue(UNREACHABLE),
+    }, () => t);
+    await pipeline.deliverUpdate(UPDATE, notify);
+    expect(queue.items()).toEqual([expect.objectContaining({ id: "req-1", waitingForKindle: true, attempts: 0 })]);
+    t = 2 * MIN;
+    await pipeline.processDue(queue.items(), notify);
+    expect(sent).toEqual([]);
+    expect(queue.items()[0]?.nextAttemptAt).toBe(t + 30 * MIN);
+  });
+
+  it("the newer download fails (AO3 429): the old item and its spool stay, nothing is enqueued, the check is told to wait", async () => {
+    const { pipeline, notify, sent, queue, deps } = replaceSetup([oldItem()], {
+      download: vi.fn().mockRejectedValue(TRANSIENT_DOWNLOAD) as unknown as PipelineDeps["download"],
+    });
+    const result = await pipeline.deliverUpdate(UPDATE, notify);
+    expect(result.kind).toBe("cooling-down");
+    expect(queue.items().map((i) => i.id)).toEqual(["q-1"]);
+    expect(deps.spool.discard).not.toHaveBeenCalledWith("q-1");
+    expect(sent).toEqual([]);
+  });
+
+  it("a retry of the old item in progress finishes first; the check then re-reads the queue and delivers normally", async () => {
+    const gate = deferred();
+    const upload = vi.fn(async () => {
+      await gate.promise;
+    });
+    const { pipeline, notify, sent, queue } = replaceSetup([oldItem()], { upload });
+    const retrying = pipeline.processDue(queue.items(), notify);
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    const update = pipeline.deliverUpdate(UPDATE, notify);
+    await Promise.resolve();
+    expect(upload).toHaveBeenCalledOnce();
+    gate.resolve();
+    await Promise.all([retrying, update]);
+    expect(queue.items()).toEqual([]);
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveLength(2);
+  });
+});
