@@ -15,7 +15,7 @@ export type LoggerOptions = {
 
 /**
  * Writes to the stream without waiting for the flush: `process.stdout.write` is async
- * when the destination is a pipe or a file (the launchd case), so it does not
+ * when the destination is a pipe or a file (the supervisor case), so it does not
  * block the main loop.
  */
 function defaultWrite(level: LogLevel, line: string): void {

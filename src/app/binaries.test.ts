@@ -53,6 +53,18 @@ describe("binary check at startup (R7.7)", () => {
     expect(entry?.meta).toEqual({ missing: ["fanficfare"], path });
   });
 
+  it("the message names the PATH and points to hosts/README.md, with no host specifics (R5.1)", async () => {
+    await fakeBinary(dirA, "scp", true);
+    await fakeBinary(dirA, "ssh", true);
+    const { logger, entries } = recordingLogger();
+
+    await checkRequiredBinaries(logger, dirA);
+
+    expect(entries[0]?.message).toBe(
+      "required binaries not found on the PATH: fanficfare (check the PATH the host gives the daemon; see hosts/README.md)",
+    );
+  });
+
   it("ssh missing → the error names ssh (feature 3, T12)", async () => {
     await fakeBinary(dirA, "scp", true);
     await fakeBinary(dirA, "fanficfare", true);
