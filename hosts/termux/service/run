@@ -1,0 +1,5 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# runit run script: start the daemon from the deployed copy (R2.1).
+exec 2>&1
+cd "$HOME/bookcarrier" || exit 1
+exec node dist/index.js

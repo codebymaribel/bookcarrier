@@ -1,0 +1,5 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Termux:Boot script (R2.4): keep the CPU awake, start sshd, start runit's supervisor.
+termux-wake-lock
+sshd
+. "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/start-services.sh"
