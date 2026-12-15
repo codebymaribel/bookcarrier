@@ -95,4 +95,11 @@ describe("document messages re-exposed from other contexts", () => {
   it("unexpected keeps its exact text", () => {
     expect(messages.unexpected).toBe("Something unexpected went wrong. Check the logs.");
   });
+
+  it("queuedDocument has its exact text (kindle-wait-queue S4)", () => {
+    expect(messages.queuedDocument("Libro.epub", "Host is down")).toBe(
+      "I couldn't reach your Kindle to send “Libro.epub” (Host is down). " +
+        "I'll keep it and retry until the Kindle is awake and on the Wi-Fi.",
+    );
+  });
 });

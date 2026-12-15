@@ -32,6 +32,17 @@ export type DocumentDeps = {
   download: (fileId: string, destPath: string) => Promise<void>;
   upload: typeof uploadToKindle;
   pending: PendingStore;
+  /**
+   * Kindle wait queue (S4): spools the file and queues it for a retry; `fetch` downloads it to the
+   * given path. Provided by the pipeline, which owns the spool and the queue; without it (or when it
+   * rejects) an unreachable Kindle is reported as before.
+   */
+  queueDocument?: (input: {
+    fileName: string;
+    folder: string;
+    detail: string;
+    fetch: (destPath: string) => Promise<void>;
+  }) => Promise<void>;
   makeTempDir: () => Promise<string>;
   removeDir: (dir: string) => Promise<void>;
   logger: Logger;
@@ -78,9 +89,12 @@ export function telegramDownloader(
  * and either reports "cancelled" or delivers.
  *
  * Delivery = temp dir → download from Telegram under the sanitized name → `scp` to the format's
- * folder → delete the temp dir in a `finally` (R7.1–R7.5). Every failure is reported, never
- * enqueued (R7.3): this module has no access to the retry queue. A failed Telegram send is logged
- * and ignored. Logs never carry the token or the download URL (R6.5).
+ * folder → delete the temp dir in a `finally` (R7.1–R7.5). Every failure is reported. The one
+ * exception (kindle-wait-queue S4): when the Kindle is unreachable (`UploadFailedError`, at the
+ * existence check or the copy) and `queueDocument` is available, the document is handed to the retry
+ * queue instead; permanent errors (e.g. a missing key) are still only reported. This module has no
+ * access to the queue itself. A failed Telegram send is logged and ignored. Logs never carry the
+ * token or the download URL (R6.5).
  */
 export function createDocumentFlow(
   config: DocumentConfig,
@@ -119,8 +133,34 @@ export function createDocumentFlow(
   const stderrOf = (err: unknown): string | undefined =>
     err instanceof UploadFailedError ? err.stderr : undefined;
 
-  /** The single path to the Kindle, used by the direct case and by "Replace". */
-  const deliver = async (entry: PendingOverwrite, io: ChatIO): Promise<void> => {
+  /**
+   * The Kindle is unreachable (transient, like a fic's upload): spool the document and queue it.
+   * Resolves true when the owner was told it is queued; false when nothing was queued (no queue,
+   * queuing failed) so the caller reports the failure as before.
+   */
+  const queueForKindle = async (entry: PendingOverwrite, err: unknown, io: ChatIO): Promise<boolean> => {
+    if (!(err instanceof UploadFailedError) || deps.queueDocument === undefined) return false;
+    try {
+      await deps.queueDocument({
+        fileName: entry.safeName,
+        folder: entry.folder,
+        detail: err.message,
+        fetch: (destPath) => deps.download(entry.fileId, destPath),
+      });
+    } catch (queueErr) {
+      logger.error("could not queue the document", { safeName: entry.safeName, error: queueErr });
+      return false;
+    }
+    logger.info("document queued: Kindle unreachable", { safeName: entry.safeName, folder: entry.folder });
+    await say(io, messages.queuedDocument(entry.safeName, err.message));
+    return true;
+  };
+
+  /**
+   * The single path to the Kindle, used by the direct case and by "Replace". Only the direct case is
+   * `queueable`: a "Replace" means a same-name file exists, which a queued copy would never overwrite.
+   */
+  const deliver = async (entry: PendingOverwrite, io: ChatIO, queueable = false): Promise<void> => {
     const { safeName, folder } = entry;
     let dir: string | undefined;
     try {
@@ -132,7 +172,7 @@ export function createDocumentFlow(
       await say(io, messages.docDelivered(safeName));
     } catch (err) {
       logger.error("document delivery failed", { safeName, folder, error: err, stderr: stderrOf(err) });
-      await say(io, documentFailureMessage(err, safeName));
+      if (!(queueable && (await queueForKindle(entry, err, io)))) await say(io, documentFailureMessage(err, safeName));
     } finally {
       if (dir !== undefined) {
         const tempDir = dir;
@@ -171,18 +211,18 @@ export function createDocumentFlow(
       });
       await say(io, messages.docAck);
 
+      const entry: PendingOverwrite = { fileId: doc.file_id, safeName, folder };
       let exists: boolean;
       try {
         exists = await deps.exists(folder + safeName, target);
       } catch (err) {
         logger.error("document existence check failed", { safeName, folder, error: err, stderr: stderrOf(err) });
-        await say(io, documentFailureMessage(err, safeName));
+        if (!(await queueForKindle(entry, err, io))) await say(io, documentFailureMessage(err, safeName));
         return;
       }
 
-      const entry: PendingOverwrite = { fileId: doc.file_id, safeName, folder };
       if (!exists) {
-        await deliver(entry, io);
+        await deliver(entry, io, true);
         return;
       }
 

@@ -562,3 +562,29 @@ describe("update fields (feature 6, R6.7, R6.8, R5.8)", () => {
     expect(queue.items()[0]).toMatchObject({ deferred: true, ...update });
   });
 });
+
+describe("queued documents (kindle-wait-queue S4, S6)", () => {
+  it("enqueue stores the document fields on an upload-stage item", async () => {
+    const { queue, writes } = setup();
+    const item = await queue.enqueue({
+      url: "document:Libro.pdf",
+      stage: "upload",
+      epubPath: "/spool/id-1/Libro.pdf",
+      title: "Libro.pdf",
+      kind: "document",
+      remoteFolder: "/mnt/us/documents/pdfs/",
+      fileName: "Libro.pdf",
+      error: "Host is down",
+    });
+    expect(item).toMatchObject({ kind: "document", remoteFolder: "/mnt/us/documents/pdfs/", fileName: "Libro.pdf" });
+    expect(writes.at(-1)?.items[0]).toMatchObject({ kind: "document", fileName: "Libro.pdf" });
+  });
+
+  it("a fic item carries no document fields", async () => {
+    const { queue } = setup();
+    const item = await queue.enqueue({ url: "u", stage: "download", error: "x" });
+    expect(item).not.toHaveProperty("kind");
+    expect(item).not.toHaveProperty("remoteFolder");
+    expect(item).not.toHaveProperty("fileName");
+  });
+});

@@ -1,13 +1,15 @@
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import type { Logger, ResolvedConfig } from "../shared/index.js";
 import { failureMessage, messages } from "./messages.js";
 import type { Queue, QueueItem, Spool } from "../retry-queue/index.js";
 import {
   removeFromKindle as defaultRemoveFromKindle,
   UploadFailedError,
+  existsOnKindle,
   type UploadOptions,
   type uploadToKindle,
 } from "../kindle/index.js";
+import { messages as documentMessages } from "../documents/index.js";
 import type { Follows } from "../follows/index.js";
 import { extractWorkLink } from "./ao3-link.js";
 import { DownloadFailedError, type DownloadResult, type downloadEpub } from "./downloader.js";
@@ -43,6 +45,8 @@ export type PipelineDeps = {
   >;
   newId: () => string;
   logger: Logger;
+  /** Kindle wait queue: the existence check a queued document makes before copying. Defaults to the real `ssh test -e`. */
+  exists?: typeof existsOnKindle;
   /** Clock for the cooldown message; defaults to `Date.now`. */
   now?: () => number;
   /** Feature 5: decides, after each delivery, whether to offer Follow (R3.1, R6). */
@@ -114,6 +118,17 @@ export type Pipeline = {
    * notice sequence as a manual link, inside the same chain. No acknowledgement is sent.
    */
   deliverUpdate(req: UpdateRequest, notify: Send): Promise<UpdateDelivery>;
+  /**
+   * Kindle wait queue (S4): spools a document the Kindle could not take and enqueues it at stage
+   * `upload` (`fetch` downloads it to the path given, inside the item's spool directory). Rejects,
+   * with the spool cleaned and nothing queued, when the fetch or the enqueue fails.
+   */
+  queueDocument(input: {
+    fileName: string;
+    folder: string;
+    detail: string;
+    fetch: (destPath: string) => Promise<void>;
+  }): Promise<void>;
   /** R8.3: removes every queue item for this work and its spool files; resolves how many. Never touches the Kindle. */
   discardQueued(ref: FicRef): Promise<number>;
 };
@@ -176,6 +191,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
   const now = deps.now ?? Date.now;
   const fetchMeta = deps.fetchMeta ?? defaultFetchFicMeta;
   const removeFromKindle = deps.removeFromKindle ?? defaultRemoveFromKindle;
+  const exists = deps.exists ?? existsOnKindle;
 
   const uploadOptions: UploadOptions = {
     sshKeyPath: config.sshKeyPath,
@@ -221,6 +237,51 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     const result = await deps.download(url, dir, { timeoutMs: config.downloadTimeoutMs, workId });
     if (result.metaWarning !== undefined) logger.warn(result.metaWarning, { workId, id });
     return result;
+  };
+
+  const queueDocument: Pipeline["queueDocument"] = async (input) => {
+    const id = deps.newId();
+    try {
+      const dir = await spool.prepare(id);
+      const epubPath = join(dir, input.fileName);
+      await input.fetch(epubPath);
+      await queue.enqueue({
+        id,
+        url: `document:${input.fileName}`,
+        stage: "upload",
+        epubPath,
+        title: input.fileName,
+        kind: "document",
+        remoteFolder: input.folder,
+        fileName: input.fileName,
+        error: input.detail,
+      });
+      logger.info("document enqueued", { id, fileName: input.fileName });
+    } catch (err) {
+      await discard(id);
+      throw err;
+    }
+  };
+
+  /**
+   * A queued document's retry (S4): copies the spooled file into its Kindle folder, unless a file of
+   * that name is already there. Never touches AO3, the follows or the daily check.
+   */
+  const deliverDocument = async (item: QueueItem, notify: Send): Promise<void> => {
+    const { epubPath, remoteFolder, fileName } = item;
+    if (epubPath === undefined || remoteFolder === undefined || fileName === undefined) {
+      throw new Error(`queue item ${item.id} is a document without its file, folder or name`);
+    }
+    if (await exists(`${remoteFolder}${fileName}`, uploadOptions)) {
+      // TODO(kindle-wait-queue T2b, S5): ask the owner Replace / Keep here and keep the item until
+      // answered. Until then a same-name file is never overwritten: the item just stays queued.
+      throw new DocumentAlreadyOnKindle(fileName);
+    }
+    await deps.upload(epubPath, { ...uploadOptions, remotePath: remoteFolder });
+    logger.info("document delivered on retry", { id: item.id, fileName });
+    await queue.remove(item.id);
+    await discard(item.id);
+    await safely(notify, documentMessages.docDelivered(fileName));
   };
 
   /** Runs an `updates` hook; a failure is logged and never changes the delivery or the queue. */
@@ -454,6 +515,10 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         const result = await download(current.id, current.url, workId.ok ? workId.workId : "unknown");
         current = await queue.promoteToUpload(current.id, result.filePath, result.title, result.meta);
       }
+      if (current.kind === "document") {
+        await deliverDocument(current, notify);
+        return;
+      }
       if (current.epubPath === undefined) throw new Error(`queue item ${current.id} has no EPUB`);
       await deps.upload(current.epubPath, uploadOptions);
       logger.info("delivered on retry", { id: current.id, title: current.title });
@@ -469,7 +534,11 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     } catch (err) {
       if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId: workIdOf(current.url) });
       else logger.warn("retry failed", { id: current.id, error: err, stderr: stderrOf(err) });
-      if (!(err instanceof RateLimitStillOn) && classifyFailure(err) === "permanent") {
+      if (
+        !(err instanceof RateLimitStillOn) &&
+        !(err instanceof DocumentAlreadyOnKindle) &&
+        classifyFailure(err) === "permanent"
+      ) {
         await queue.remove(current.id);
         await discard(current.id);
         await safely(notify, failureMessage(err, current.title));
@@ -482,6 +551,11 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         lastRateLimit = { at: now(), error: errorText(err) };
       }
       const outcome = await queue.recordFailure(current.id, errorText(err), { rateLimited });
+      if (err instanceof DocumentAlreadyOnKindle) {
+        // Not an unreachable Kindle: no "check your Kindle" notice. Kept queued until T2b asks the owner.
+        logger.warn("queued document already on the Kindle; not overwriting", { id: current.id, fileName: err.fileName });
+        return;
+      }
       if (outcome.deferred) {
         // S1, S5: the window ran out under AO3's rate limit; kept (with its spool) for later.
         logger.warn("deferred by the AO3 rate limit", {
@@ -548,7 +622,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
       return matching.length;
     });
 
-  return { handle, processDue, checkMeta, discardQueued, deliverUpdate };
+  return { handle, processDue, checkMeta, discardQueued, deliverUpdate, queueDocument };
 }
 
 /** What `deliver` reports back; `handle` ignores it, `deliverUpdate` returns it. */
@@ -559,3 +633,10 @@ type DeliverOutcome =
 
 /** A deferred download skipped because AO3 answered 429 since it became due; carries that error. */
 class RateLimitStillOn extends Error {}
+
+/** A queued document whose name already exists in its Kindle folder: it is not overwritten (T2b will ask). */
+class DocumentAlreadyOnKindle extends Error {
+  constructor(readonly fileName: string) {
+    super(`“${fileName}” is already on the Kindle`);
+  }
+}

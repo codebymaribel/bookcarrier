@@ -84,6 +84,25 @@ describe("list() (R3, criteria 2–4)", () => {
     );
   });
 
+  it("a queued document shows its file name and waits for the Kindle (kindle-wait-queue S8)", () => {
+    const { commands } = setup({
+      items: [
+        item(1, {
+          url: "document:Libro.pdf",
+          stage: "upload",
+          title: "Libro.pdf",
+          epubPath: "/spool/1/Libro.pdf",
+          kind: "document",
+          remoteFolder: "/mnt/us/documents/pdfs/",
+          fileName: "Libro.pdf",
+        }),
+      ],
+    });
+    const [text] = commands.list();
+    expect(text).toContain("• Libro.pdf — waiting to send to the Kindle, next try today 15:00");
+    expect(commands.status()).toContain("1");
+  });
+
   it("empty sections say so instead of being omitted (criterion 3)", () => {
     const { commands } = setup();
     expect(commands.list()).toEqual([

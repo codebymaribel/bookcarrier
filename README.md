@@ -23,7 +23,7 @@ phone ──send file──▶ Telegram bot ──▶ Bookcarrier ──getFile�
 - **Checks your followed fics for new chapters once a day** and sends you the new chapters on its own, with one message per updated fic (see [Daily update check](#daily-update-check)).
 - Has bot commands `/list`, `/drop` and `/status` to see the followed fics and the retry queue, stop following a fic and check the daemon's state (see [Bot commands](#bot-commands)).
 - Tells you, in the chat, whether it was delivered or exactly what failed.
-- If the failure is transient (AO3 down or rate-limiting, the Kindle's Wi-Fi asleep), it **keeps the request in a persistent queue and retries it on its own** for up to 30 minutes; if AO3 is still rate-limiting (`429`) by then, it keeps the request and tries again every 2 hours for up to 24 hours. A fic that is already downloaded and only misses the Kindle is never abandoned: after those 30 minutes it is retried every 30 minutes until it is delivered (see [Retry queue](#retry-queue)). Documents are **not** retried: if the Kindle is unreachable, you send the file again.
+- If the failure is transient (AO3 down or rate-limiting, the Kindle's Wi-Fi asleep), it **keeps the request in a persistent queue and retries it on its own** for up to 30 minutes; if AO3 is still rate-limiting (`429`) by then, it keeps the request and tries again every 2 hours for up to 24 hours. A fic that is already downloaded and only misses the Kindle is never abandoned: after those 30 minutes it is retried every 30 minutes until it is delivered (see [Retry queue](#retry-queue)). A document you send as a file gets the same treatment: if the Kindle is unreachable it is saved and retried until it arrives.
 
 - Runs 24/7 on the host you choose: a macOS LaunchAgent with a control panel and menu bar item, or an Android TV box under Termux; it starts on its own and comes back if it crashes (see [Run it 24/7: choose a host](#4-run-it-247-choose-a-host)).
 - Only answers **you**: messages from any other Telegram account are ignored without a reply.
@@ -161,7 +161,9 @@ For a document (EPUB, MOBI, PDF, as a file; the caption is ignored):
 | → you tap **Replace**                                             | The file is downloaded and overwritten, then `Delivered “Libro.epub” to your Kindle.`                                                     |
 | → you tap **Cancel**                                              | `OK, I left “Libro.epub” as it was. Nothing was sent.`                                                                                    |
 | → you tap a button after 10 minutes, or after a daemon restart    | `That request is no longer pending. Send me the file again.`                                                                              |
-| A file, but the Kindle is off or asleep                           | `I couldn't send “Libro.epub” to your Kindle (…). Is it awake and on the Wi-Fi? Send me the file again when it is.` It is **not** queued. |
+| A file, but the Kindle is off or asleep (unreachable)             | `I couldn't reach your Kindle to send “Libro.epub” (…). I'll keep it and retry until the Kindle is awake and on the Wi-Fi.` The file is saved in the spool and queued (see [When the Kindle does not answer](#when-the-kindle-does-not-answer)). |
+| (later) a queued file reaches the Kindle                          | `Delivered “Libro.epub” to your Kindle.` |
+| A file, and the Kindle fails for a permanent reason (e.g. the SSH key is missing) | The configuration message, as before. Nothing is queued. |
 | A file, but Telegram's download fails                             | `I couldn't get that file from Telegram: …`                                                                                               |
 | A file, but the SSH key or `ssh`/`scp` is misconfigured           | A configuration error naming the problem.                                                                                                 |
 
@@ -242,6 +244,8 @@ When a fic is already downloaded (its EPUB is in the spool) and only the Kindle 
 - When it enters the 30-minute cadence you get **one** message: `I still can't reach your Kindle, so “Title” hasn't been sent yet. Please check that it's on, awake and on the Wi-Fi. I'll try again in about 30 minutes and keep trying until it gets there.` Later failed attempts are silent; the delivery is announced as usual.
 - `/drop` only unfollows and does not touch the queue, so there is no manual way to remove a waiting item; it leaves the queue when it is delivered.
 
+**Documents** (EPUB, MOBI or PDF sent as a file) follow the same rules. When the Kindle is unreachable, at the existence check or at the copy, the file is downloaded from Telegram into the spool, queued with its folder and name, and you get `I couldn't reach your Kindle to send “Libro.epub” (…). I'll keep it and retry until the Kindle is awake and on the Wi-Fi.` It is then retried on the same schedule, with the same one-time notice, and `Delivered “Libro.epub” to your Kindle.` when it arrives; the spool copy is removed afterwards. Before copying, the retry checks the Kindle folder for a file of that name: if there is one it is **never overwritten**; the document stays in the queue (a later version will ask you Replace / Keep). A permanent error (such as a missing SSH key) is still just reported and nothing is queued. A queued document is listed by `/list` and `/status` by its file name.
+
 ## How it works
 
 1. `ownerOnly` drops every update that is not from the owner, without replying.
@@ -258,7 +262,7 @@ For a document:
 2. `validateDocument` accepts the file only if its extension is a key of `documentFolders` and Telegram declares it at most 20 MB, and `sanitizeFileName` builds the name it will have on the Kindle.
 3. `existsOnKindle` runs `ssh … test -e '<folder><name>'`, with the path single-quoted so the Kindle's shell never interprets any character of the name. Exit `0` means it exists, `1` that it does not; anything else means the Kindle is unreachable, and nothing is downloaded.
 4. If it exists, the bot asks with **Replace** / **Cancel** buttons and returns right away. Only the Telegram `file_id`, the name and the folder are kept, in memory, for 10 minutes.
-5. To deliver, the file is downloaded from Telegram (`getFile` + `fetch`) into a temporary folder of its own (never the spool), sent with `uploadToKindle` to its folder, and the temporary folder is deleted whatever the outcome. Documents never go into the retry queue, and the bot token never appears in a log line or a message.
+5. To deliver, the file is downloaded from Telegram (`getFile` + `fetch`) into a temporary folder of its own (never the spool), sent with `uploadToKindle` to its folder, and the temporary folder is deleted whatever the outcome. If the Kindle is unreachable the file goes to the spool and the retry queue instead (see [When the Kindle does not answer](#when-the-kindle-does-not-answer)). The bot token never appears in a log line or a message.
 
 A few deliberate choices:
 
@@ -358,7 +362,7 @@ The project is built spec-first. Each feature has its own folder in [`docs/specs
 - A request that is still on its first attempt when the daemon stops is lost; only requests already in the queue survive a restart.
 - Titles with accents lose them in the file name and in the confirmation message (`Corazón` → `Coraz_n`), because FanFicFare sanitizes file names.
 - Only individual AO3 works are supported (no series or collections).
-- Documents sent as files are limited to 20 MB (the Bot API's download limit) and are not retried: if the Kindle is unreachable, the file has to be sent again.
+- Documents sent as files are limited to 20 MB (the Bot API's download limit) and, like fics, wait in the queue (no limit) when the Kindle is unreachable. A queued document is never overwritten over a same-name file on the Kindle; it stays queued.
 - A document is validated by its extension only; its content is not checked.
 - The daemon writes no log files: its host captures the output, and the project does not rotate it. On macOS the single log file is never rotated; on Termux `svlogd`'s default rotation applies.
 

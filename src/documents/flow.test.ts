@@ -354,3 +354,66 @@ describe("document flow — the token never reaches the log (R6.5, acceptance 15
     }
   });
 });
+
+describe("document flow — Kindle unreachable → spooled and queued (kindle-wait-queue S4)", () => {
+  const queuedText = (name: string, detail: string) =>
+    `I couldn't reach your Kindle to send “${name}” (${detail}). I'll keep it and retry until the Kindle is awake and on the Wi-Fi.`;
+
+  function withQueue(overrides: Partial<DocumentDeps> = {}) {
+    const calls: { fileName: string; folder: string; detail: string }[] = [];
+    const queueDocument = vi.fn(
+      async (input: { fileName: string; folder: string; detail: string; fetch: (dest: string) => Promise<void> }) => {
+        calls.push({ fileName: input.fileName, folder: input.folder, detail: input.detail });
+        await input.fetch(`/spool/q1/${input.fileName}`);
+      },
+    );
+    return { ...setup({ queueDocument, ...overrides }), queueDocument, calls };
+  }
+
+  it("unreachable at the existence check → downloaded into the spool, queued, exact reply, no temp dir", async () => {
+    const exists = vi.fn().mockRejectedValue(UNREACHABLE);
+    const { flow, io, events, calls } = withQueue({ exists });
+    await flow.onDocument(doc("Libro.epub"), io);
+    expect(calls).toEqual([{ fileName: "Libro.epub", folder: BOOKS, detail: UNREACHABLE.message }]);
+    expect(events).toEqual([
+      `reply ${messages.docAck}`,
+      "download FILE-1 -> /spool/q1/Libro.epub",
+      `reply ${queuedText("Libro.epub", UNREACHABLE.message)}`,
+    ]);
+  });
+
+  it("unreachable at the copy → queued with the PDF folder, exact reply, temp dir still removed", async () => {
+    const upload = vi.fn().mockRejectedValue(UNREACHABLE);
+    const { flow, io, events, calls } = withQueue({ upload });
+    await flow.onDocument(doc("Report.pdf"), io);
+    expect(calls).toEqual([{ fileName: "Report.pdf", folder: PDFS, detail: UNREACHABLE.message }]);
+    expect(events.at(-1)).toBe(`rmdir ${TMP}`);
+    expect(events).toContain(`reply ${queuedText("Report.pdf", UNREACHABLE.message)}`);
+    expect(events).not.toContain(`reply ${messages.docSendFailed("Report.pdf", UNREACHABLE.message)}`);
+  });
+
+  it("a permanent config error keeps today's reply and queues nothing", async () => {
+    const exists = vi.fn().mockRejectedValue(BROKEN_KEY);
+    const { flow, io, events, queueDocument } = withQueue({ exists });
+    await flow.onDocument(doc("Libro.epub"), io);
+    expect(queueDocument).not.toHaveBeenCalled();
+    expect(events).toEqual([`reply ${messages.docAck}`, `reply ${messages.uploadConfig(BROKEN_KEY.message)}`]);
+  });
+
+  it("if queuing itself fails, today's reply is used", async () => {
+    const exists = vi.fn().mockRejectedValue(UNREACHABLE);
+    const queueDocument = vi.fn().mockRejectedValue(new Error("disk full"));
+    const { flow, io, events } = setup({ exists, queueDocument });
+    await flow.onDocument(doc("Libro.epub"), io);
+    expect(events).toEqual([
+      `reply ${messages.docAck}`,
+      `reply ${messages.docSendFailed("Libro.epub", UNREACHABLE.message)}`,
+    ]);
+  });
+
+  it("the reachable case is untouched by the queue (no queueDocument call)", async () => {
+    const { flow, io, queueDocument } = withQueue();
+    await flow.onDocument(doc("Libro.epub"), io);
+    expect(queueDocument).not.toHaveBeenCalled();
+  });
+});
