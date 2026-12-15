@@ -373,13 +373,14 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         return;
       }
       logger.info("queued document answer", { id, action, fileName: item.fileName });
+      if (action === "keep") {
+        // Outside the Replace catch: a failed Keep must never record an overwrite (review R3-001).
+        await queue.remove(id);
+        await discard(id);
+        await safely(reply, documentMessages.queuedKept(item.fileName ?? item.title ?? id));
+        return;
+      }
       try {
-        if (action === "keep") {
-          await queue.remove(id);
-          await discard(id);
-          await safely(reply, documentMessages.queuedKept(item.fileName ?? item.title ?? id));
-          return;
-        }
         await copyDocument(item, reply);
       } catch (err) {
         // Replace: the owner approved, so a retry must not ask again whatever made the copy fail.

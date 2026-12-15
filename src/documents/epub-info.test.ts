@@ -82,6 +82,11 @@ describe("readAo3Chapters", () => {
     expect(readAo3Chapters(Buffer.from("%PDF-1.7 not a zip at all"))).toBeUndefined();
     expect(readAo3Chapters(Buffer.alloc(0))).toBeUndefined();
   });
+
+  it("an OPF that inflates past 1 MB is not read (zip bomb guard, review R1-001)", () => {
+    expect(readAo3Chapters(fic(14, OPF_AO3 + " ".repeat(2 * 1024 * 1024)))).toBeUndefined();
+    expect(readAo3Chapters(fic(14, OPF_AO3 + " ".repeat(512 * 1024)))).toBe(14);
+  });
 });
 
 describe("inspectFile", () => {

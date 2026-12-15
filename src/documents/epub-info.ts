@@ -46,13 +46,17 @@ function listEntries(buf: Buffer): ZipEntry[] | undefined {
   return entries;
 }
 
+/** Largest inflated entry read (the OPF of a real fic is a few KB). */
+const MAX_ENTRY_BYTES = 1024 * 1024;
+
 function readEntry(buf: Buffer, entry: ZipEntry): Buffer | undefined {
   const at = entry.localOffset;
   if (at + 30 > buf.length || buf.readUInt32LE(at) !== LOCAL) return undefined;
   const start = at + 30 + buf.readUInt16LE(at + 26) + buf.readUInt16LE(at + 28);
   const body = buf.subarray(start, start + entry.compressedSize);
   if (entry.method === 0) return body;
-  if (entry.method === 8) return inflateRawSync(body);
+  // Capped: a crafted entry must not inflate gigabytes on the event loop (review R1-001); throws past it.
+  if (entry.method === 8) return inflateRawSync(body, { maxOutputLength: MAX_ENTRY_BYTES });
   return undefined;
 }
 

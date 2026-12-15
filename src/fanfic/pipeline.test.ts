@@ -2270,6 +2270,18 @@ describe("queued document already on the Kindle: ask Replace / Keep (kindle-wait
     expect(sent).toEqual([{ text: "OK, I kept “Libro.pdf” as it is on your Kindle and dropped the queued copy.", action: undefined }]);
   });
 
+  it("a Keep that fails to drop the item never approves an overwrite (review R3-001)", async () => {
+    const paused = docItem({ awaitingDecision: true });
+    const { pipeline, queue, deps } = setup({}, { initial: [paused], now: () => 1 * MIN });
+    vi.spyOn(queue, "remove").mockRejectedValue(new Error("disk full"));
+    const { sent, send } = recorder();
+    await pipeline.answerQueuedDocument("d-1", "keep", send);
+    expect(queue.items()).toEqual([paused]);
+    expect(queue.items()[0]?.overwrite).toBeUndefined();
+    expect(deps.upload).not.toHaveBeenCalled();
+    expect(sent.map((s) => s.text)).toEqual([documentMessages.unexpected]);
+  });
+
   it("an answer after the item is gone (or twice) → the expired-question reply, nothing touched", async () => {
     const paused = docItem({ awaitingDecision: true });
     const { pipeline, deps } = setup({}, { initial: [paused], now: () => 1 * MIN });
