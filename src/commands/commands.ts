@@ -58,7 +58,9 @@ export function createCommands(deps: CommandsDeps): Commands {
         ...(items.length === 0
           ? [messages.queueEmpty]
           : items.map((i) =>
-              messages.queueLine(i.title ?? i.url, i.stage, i.deferred === true, when(i.nextAttemptAt)),
+              i.awaitingDecision === true
+                ? messages.queueAwaitingAnswer(i.title ?? i.url)
+                : messages.queueLine(i.title ?? i.url, i.stage, i.deferred === true, when(i.nextAttemptAt)),
             )),
       ];
       return splitMessages(lines, MESSAGE_LIMIT);

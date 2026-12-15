@@ -281,3 +281,28 @@ describe("update fields and remoteFile (feature 6, R5.8, R6.7, R6.8)", () => {
     });
   });
 });
+
+describe("awaitingDecision and overwrite (kindle-wait-queue S5, S4)", () => {
+  it("both round-trip, so a restart keeps a waiting question and an approved overwrite", async () => {
+    const store = createStateStore(path);
+    const doc: QueueState = {
+      version: 1,
+      items: [{ ...item("1"), kind: "document", awaitingDecision: true, overwrite: true }],
+    };
+    await store.write(doc);
+    expect(await store.read()).toEqual({ state: doc });
+  });
+
+  it("any value other than true is dropped and the item kept; an old file without them loads", async () => {
+    const store = createStateStore(path);
+    for (const invalid of [false, "yes", 1, null]) {
+      await writeFile(
+        path,
+        JSON.stringify({ version: 1, items: [{ ...item("1"), awaitingDecision: invalid, overwrite: invalid }] }),
+      );
+      const result = await store.read();
+      expect(result.corruptBackup).toBeUndefined();
+      expect(result.state).toEqual(stateWith("1"));
+    }
+  });
+});

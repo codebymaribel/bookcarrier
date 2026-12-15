@@ -35,7 +35,10 @@ export type SchedulerOptions = {
  * {@link BATCH_ERROR_DELAY_MS}, so a persistent failure (e.g. a full disk) cannot busy-loop.
  */
 export function createScheduler(options: SchedulerOptions): Scheduler {
-  const { items, process, logger } = options;
+  const { process, logger } = options;
+  // Kindle wait queue (S5): an item waiting for the owner's answer is never retried; answering (or
+  // removing) it changes the queue, which re-arms the timer.
+  const items = (): readonly QueueItem[] => options.items().filter((item) => item.awaitingDecision !== true);
   let timer: NodeJS.Timeout | undefined;
   let wakeAt: number | undefined;
   let running = false;

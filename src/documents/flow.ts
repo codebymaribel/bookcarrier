@@ -41,6 +41,8 @@ export type DocumentDeps = {
     fileName: string;
     folder: string;
     detail: string;
+    /** The owner already pressed Replace: the retry must copy over a same-name file without asking. */
+    overwrite?: boolean;
     fetch: (destPath: string) => Promise<void>;
   }) => Promise<void>;
   makeTempDir: () => Promise<string>;
@@ -138,13 +140,19 @@ export function createDocumentFlow(
    * Resolves true when the owner was told it is queued; false when nothing was queued (no queue,
    * queuing failed) so the caller reports the failure as before.
    */
-  const queueForKindle = async (entry: PendingOverwrite, err: unknown, io: ChatIO): Promise<boolean> => {
+  const queueForKindle = async (
+    entry: PendingOverwrite,
+    err: unknown,
+    io: ChatIO,
+    overwrite = false,
+  ): Promise<boolean> => {
     if (!(err instanceof UploadFailedError) || deps.queueDocument === undefined) return false;
     try {
       await deps.queueDocument({
         fileName: entry.safeName,
         folder: entry.folder,
         detail: err.message,
+        ...(overwrite && { overwrite: true }),
         fetch: (destPath) => deps.download(entry.fileId, destPath),
       });
     } catch (queueErr) {
@@ -157,10 +165,11 @@ export function createDocumentFlow(
   };
 
   /**
-   * The single path to the Kindle, used by the direct case and by "Replace". Only the direct case is
-   * `queueable`: a "Replace" means a same-name file exists, which a queued copy would never overwrite.
+   * The single path to the Kindle, used by the direct case and by "Replace". Both are queueable when
+   * the Kindle is unreachable; after "Replace" the queued item carries the approved overwrite
+   * (`overwrite`), so its retry copies over the same-name file without asking again (S4).
    */
-  const deliver = async (entry: PendingOverwrite, io: ChatIO, queueable = false): Promise<void> => {
+  const deliver = async (entry: PendingOverwrite, io: ChatIO, overwrite = false): Promise<void> => {
     const { safeName, folder } = entry;
     let dir: string | undefined;
     try {
@@ -172,7 +181,7 @@ export function createDocumentFlow(
       await say(io, messages.docDelivered(safeName));
     } catch (err) {
       logger.error("document delivery failed", { safeName, folder, error: err, stderr: stderrOf(err) });
-      if (!(queueable && (await queueForKindle(entry, err, io)))) await say(io, documentFailureMessage(err, safeName));
+      if (!(await queueForKindle(entry, err, io, overwrite))) await say(io, documentFailureMessage(err, safeName));
     } finally {
       if (dir !== undefined) {
         const tempDir = dir;
@@ -222,7 +231,7 @@ export function createDocumentFlow(
       }
 
       if (!exists) {
-        await deliver(entry, io, true);
+        await deliver(entry, io);
         return;
       }
 
@@ -256,7 +265,7 @@ export function createDocumentFlow(
         await say(io, messages.overwriteCancelled(entry.safeName));
         return;
       }
-      await deliver(entry, io);
+      await deliver(entry, io, true);
     } catch (err) {
       logger.error("unexpected error handling an overwrite decision", { id, error: err });
       await say(io, messages.unexpected);

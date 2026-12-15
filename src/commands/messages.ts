@@ -16,6 +16,8 @@ export const messages = {
   queueLine: (name: string, stage: "download" | "upload", deferred: boolean, nextTry: string) =>
     `• ${name} — ${stage === "download" ? "waiting to download" : "waiting to send to the Kindle"}` +
     `${deferred ? " (AO3 rate limit)" : ""}, next try ${nextTry}`,
+  /** Kindle wait queue, S5: a queued document whose name is on the Kindle, waiting for Replace / Keep. */
+  queueAwaitingAnswer: (name: string) => `• ${name} — waiting for your answer: Replace or keep the copy on the Kindle`,
   /** R3.4 */
   queueEmpty: "The retry queue is empty.",
   /** R4.1 */

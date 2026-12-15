@@ -37,9 +37,49 @@ export const messages = {
   queuedDocument: (name: string, detail: string) =>
     `I couldn't reach your Kindle to send “${name}” (${detail}). ` +
     "I'll keep it and retry until the Kindle is awake and on the Wi-Fi.",
+  /**
+   * Kindle wait queue, S5: a queued document found a same-name file on the Kindle. Without a
+   * comparison it is today's question; with one it states the AO3 chapter counts (both files are
+   * FanFicFare EPUBs from AO3) or else the size and date of each copy.
+   */
+  alreadyExistsQueued: (name: string, comparison: CopyComparison | undefined) => {
+    if (comparison === undefined) return `“${name}” is already on your Kindle. Replace it?`;
+    const copies =
+      comparison.kind === "chapters"
+        ? `Queued copy: ${chapters(comparison.queued)}. On the Kindle: ${chapters(comparison.kindle)}.`
+        : `Queued copy: ${formatSize(comparison.queued.sizeBytes)}, received ${formatDay(comparison.queued.at)}. ` +
+          `On the Kindle: ${formatSize(comparison.kindle.sizeBytes)}` +
+          `${comparison.kindle.at === undefined ? "" : `, ${formatDay(comparison.kindle.at)}`}.`;
+    return `“${name}” is already on your Kindle. ${copies} Replace it?`;
+  },
+  /** Kindle wait queue, S5: the owner pressed Keep; the queued copy is dropped. */
+  queuedKept: (name: string) => `OK, I kept “${name}” as it is on your Kindle and dropped the queued copy.`,
   uploadConfig: kindle.uploadConfig,
   unexpected: shared.unexpected,
 } as const;
+
+/** What the Replace / Keep question compares (S5): chapter counts of two AO3 EPUBs, else size and date. */
+export type CopyComparison =
+  | { kind: "chapters"; queued: number; kindle: number }
+  | {
+      kind: "files";
+      queued: { sizeBytes: number; at: number };
+      kindle: { sizeBytes: number; at: number | undefined };
+    };
+
+const chapters = (count: number): string => `${count} chapter${count === 1 ? "" : "s"}`;
+
+/** `15 Dec`, in the daemon's time zone. */
+function formatDay(at: number): string {
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(at);
+}
+
+/** `512 B`, `300 KB`, `1.2 MB`: the size of a file, short. */
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return formatMb(bytes);
+}
 
 /** `26529382` → `"25.3 MB"`, `26214400` → `"25 MB"` (binary MB, as Telegram's limit). */
 function formatMb(bytes: number): string {

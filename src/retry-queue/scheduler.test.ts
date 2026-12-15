@@ -147,3 +147,23 @@ describe("scheduler — the single timer", () => {
     expect(scheduler.nextWakeAt()).toBe(2 ** 31 - 1);
   });
 });
+
+describe("scheduler — items waiting for the owner's answer (kindle-wait-queue S5)", () => {
+  it("never processes an awaitingDecision item, even when it is due, and arms no timer for it", async () => {
+    const waiting: QueueItem = { ...item("w", 1_000), awaitingDecision: true };
+    const { scheduler, batches } = setup([waiting]);
+    scheduler.reschedule();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(batches).toEqual([]);
+  });
+
+  it("the other items keep their own timer and batch", async () => {
+    const waiting: QueueItem = { ...item("w", 1_000), awaitingDecision: true };
+    const { scheduler, batches } = setup([waiting, item("other", 5_000)]);
+    scheduler.reschedule();
+    expect(scheduler.nextWakeAt()).toBe(5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(batches).toEqual([["other"]]);
+  });
+});

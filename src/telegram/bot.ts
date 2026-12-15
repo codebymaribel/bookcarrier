@@ -37,9 +37,23 @@ export function notifyOwner(bot: Bot, ownerId: number): Send {
 /** Send options carrying the keyboard of a delivery action, or none (the translation lives here, not in the pipeline). */
 function replyMarkup(action: DeliveryAction): { reply_markup: InlineKeyboard } | undefined {
   if (action === undefined) return undefined;
+  if (action.action === "overwrite") return { reply_markup: queuedDocumentKeyboard(action.itemId) };
   return {
     reply_markup: action.action === "follow" ? followKeyboard(action.workId) : unfollowKeyboard(action.workId),
   };
+}
+
+/**
+ * `callback_data` of a queued document's question (kindle-wait-queue S5): `qd:<queue item id>:y`
+ * (Replace) or `:n` (Keep). It carries the queue item's id (a uuid, 36 bytes; 41 in all, under
+ * Telegram's 64), not a Telegram file id and not an in-memory pending id, so the buttons keep working
+ * after a restart for as long as the item is queued.
+ */
+export const QUEUED_DOCUMENT_DATA = /^qd:([A-Za-z0-9_-]{1,50}):(y|n)$/;
+
+/** The "Replace" / "Keep" keyboard of a queued document's question. */
+export function queuedDocumentKeyboard(itemId: string): InlineKeyboard {
+  return new InlineKeyboard().text("Replace", `qd:${itemId}:y`).text("Keep", `qd:${itemId}:n`);
 }
 
 /**
@@ -126,7 +140,7 @@ function chatIO(ctx: Context): ChatIO {
  */
 export function createBot(
   config: Pick<ResolvedConfig, "telegramToken" | "ownerId"> & DocumentConfig,
-  pipeline: Pick<Pipeline, "handle"> & Partial<Pick<Pipeline, "queueDocument">>,
+  pipeline: Pick<Pipeline, "handle"> & Partial<Pick<Pipeline, "queueDocument" | "answerQueuedDocument">>,
   grammy?: BotConfig<Context>,
   documents?: DocumentFlow,
   follows?: Pick<Follows, "follow" | "unfollow">,
@@ -175,6 +189,14 @@ export function createBot(
     await ctx.editMessageReplyMarkup().catch(logWarn("remove the overwrite buttons"));
     const [, id = "", action] = ctx.match;
     await docs.onDecision(id, action === "y" ? "replace" : "cancel", chatIO(ctx));
+  });
+  bot.callbackQuery(QUEUED_DOCUMENT_DATA, async (ctx) => {
+    // Kindle wait queue (S5): same shape as the overwrite buttons, but bound to the queue item.
+    await ctx.answerCallbackQuery().catch(logWarn("answer a callback query"));
+    if (pipeline.answerQueuedDocument === undefined) return;
+    await ctx.editMessageReplyMarkup().catch(logWarn("remove the question buttons"));
+    const [, id = "", action] = ctx.match;
+    await pipeline.answerQueuedDocument(id, action === "y" ? "replace" : "keep", (text) => ctx.reply(text));
   });
   if (follows !== undefined) bot.callbackQuery(FOLLOW_DATA, followTapHandler(follows, logWarn));
   if (follows !== undefined && commands !== undefined) bot.callbackQuery(DROP_DATA, dropTapHandler(follows, logWarn));

@@ -12,6 +12,7 @@ import {
   type DownloadResult,
 } from "./downloader.js";
 import { messages } from "./messages.js";
+import { messages as documentMessages } from "../documents/index.js";
 import { createQueue, type Queue, type QueueItem, type QueueState } from "../retry-queue/index.js";
 import { UploadConfigError, UploadFailedError } from "../kindle/index.js";
 
@@ -378,6 +379,8 @@ describe("enqueueing (R1, R6.1)", () => {
         promoteToUpload: vi.fn(),
         recordFailure: vi.fn(),
         remove: vi.fn(),
+        markAwaitingDecision: vi.fn(),
+        approveOverwrite: vi.fn(),
         items: vi.fn(() => []),
         cooldownUntil: vi.fn(() => undefined),
       },
@@ -819,6 +822,8 @@ describe("rate-limit deferral (S1–S6)", () => {
         promoteToUpload: vi.fn(),
         recordFailure: vi.fn(),
         remove: vi.fn(),
+        markAwaitingDecision: vi.fn(),
+        approveOverwrite: vi.fn(),
         items: vi.fn(() => []),
         cooldownUntil: vi.fn(() => 2 * HOUR),
       },
@@ -2030,15 +2035,14 @@ describe("queued documents (kindle-wait-queue S4–S6)", () => {
     expect(deps.removeFromKindle).not.toHaveBeenCalled();
   });
 
-  it("retry with a same-name file on the Kindle → NO overwrite, item stays queued, spool kept, no notice (T2b hook)", async () => {
+  it("retry with a same-name file on the Kindle → NO overwrite, item stays queued (paused), spool kept; the question is asserted in the S5 tests", async () => {
     const item = docItem();
     const exists = vi.fn(async () => true);
-    const { pipeline, notify, notices, queue, deps } = setup({ exists }, { initial: [item], now: () => 1 * MIN });
+    const { pipeline, notify, queue, deps } = setup({ exists }, { initial: [item], now: () => 1 * MIN });
     await pipeline.processDue([item], notify);
     expect(deps.upload).not.toHaveBeenCalled();
     expect(queue.items()).toEqual([expect.objectContaining({ id: "d-1", kind: "document" })]);
     expect(deps.spool.discard).not.toHaveBeenCalled();
-    expect(notices).toEqual([]);
   });
 
   it("retry: Kindle unreachable at the existence check → stays queued; at the end of the ladder the owner is told once", async () => {
@@ -2097,5 +2101,258 @@ describe("queued documents (kindle-wait-queue S4–S6)", () => {
     await pipeline.processDue([item], notify);
     expect(onDelivered).not.toHaveBeenCalled();
     expect(deliveredManually).not.toHaveBeenCalled();
+  });
+});
+
+describe("queued document already on the Kindle: ask Replace / Keep (kindle-wait-queue S5)", () => {
+  const FOLDER = "/mnt/us/documents/pdfs/";
+  const MB = 1024 * 1024;
+  const docItem = (overrides: Partial<QueueItem> = {}): QueueItem =>
+    queued({
+      id: "d-1",
+      url: "document:Libro.pdf",
+      epubPath: `${SPOOL}/d-1/Libro.pdf`,
+      title: "Libro.pdf",
+      kind: "document",
+      remoteFolder: FOLDER,
+      fileName: "Libro.pdf",
+      firstQueuedAt: new Date(2026, 11, 15, 12).getTime(),
+      ...overrides,
+    });
+  const KINDLE_DAY = new Date(2026, 11, 10, 12).getTime();
+
+  /** `notify` that also records the action (the button) each message carries. */
+  function recorder() {
+    const sent: { text: string; action: unknown }[] = [];
+    const send = async (text: string, action?: unknown) => {
+      sent.push({ text, action });
+    };
+    return { sent, send };
+  }
+
+  /** Fake file reads: path → info; the Kindle copy is "fetched" into a temp path and inspected there. */
+  function fakes(info: { queued?: object; kindle?: object | "unreadable"; fetchFails?: boolean }) {
+    const fetchFromKindle = vi.fn(async (_remote: string, local: string) => {
+      if (info.fetchFails === true || info.kindle === "unreadable") throw UNREACHABLE;
+      return { modifiedAt: KINDLE_DAY, _local: local };
+    });
+    const inspect = vi.fn(async (path: string) => {
+      if (path.startsWith(SPOOL)) {
+        if (info.queued === undefined) throw new Error("ENOENT");
+        return info.queued;
+      }
+      return info.kindle;
+    });
+    return { fetchFromKindle, inspect } as unknown as Pick<PipelineDeps, "fetchFromKindle" | "inspect">;
+  }
+
+  it("asks once, with the overwrite buttons bound to the queue item, and pauses the item (no upload, spool kept)", async () => {
+    const item = docItem();
+    const exists = vi.fn(async () => true);
+    const { pipeline, queue, deps } = setup(
+      { exists, ...fakes({ queued: { sizeBytes: 1.2 * MB, modifiedAt: 0 }, kindle: { sizeBytes: 1.1 * MB, modifiedAt: KINDLE_DAY } }) },
+      { initial: [item], now: () => 1 * MIN },
+    );
+    const { sent, send } = recorder();
+    await pipeline.processDue([item], send);
+    expect(sent).toEqual([
+      {
+        text: "“Libro.pdf” is already on your Kindle. Queued copy: 1.2 MB, received 15 Dec. On the Kindle: 1.1 MB, 10 Dec. Replace it?",
+        action: { action: "overwrite", itemId: "d-1" },
+      },
+    ]);
+    expect(queue.items()).toEqual([expect.objectContaining({ id: "d-1", awaitingDecision: true })]);
+    expect(deps.upload).not.toHaveBeenCalled();
+    expect(deps.spool.discard).not.toHaveBeenCalled();
+  });
+
+  it("two AO3 FanFicFare EPUBs → the question states the chapter counts, queued vs on the Kindle", async () => {
+    const item = docItem({ url: "document:Fic.epub", title: "Fic.epub", fileName: "Fic.epub", epubPath: `${SPOOL}/d-1/Fic.epub` });
+    const { pipeline } = setup(
+      {
+        exists: async () => true,
+        ...fakes({
+          queued: { sizeBytes: 9, modifiedAt: 0, ao3Chapters: 14 },
+          kindle: { sizeBytes: 8, modifiedAt: KINDLE_DAY, ao3Chapters: 12 },
+        }),
+      },
+      { initial: [item], now: () => 1 * MIN },
+    );
+    const { sent, send } = recorder();
+    await pipeline.processDue([item], send);
+    expect(sent[0]?.text).toBe(
+      "“Fic.epub” is already on your Kindle. Queued copy: 14 chapters. On the Kindle: 12 chapters. Replace it?",
+    );
+  });
+
+  it("only one side is an AO3 EPUB → size and date instead of chapters", async () => {
+    const item = docItem({ fileName: "Fic.epub", title: "Fic.epub", epubPath: `${SPOOL}/d-1/Fic.epub` });
+    const { pipeline } = setup(
+      {
+        exists: async () => true,
+        ...fakes({
+          queued: { sizeBytes: 2 * MB, modifiedAt: 0, ao3Chapters: 14 },
+          kindle: { sizeBytes: 1 * MB, modifiedAt: KINDLE_DAY },
+        }),
+      },
+      { initial: [item], now: () => 1 * MIN },
+    );
+    const { sent, send } = recorder();
+    await pipeline.processDue([item], send);
+    expect(sent[0]?.text).toBe(
+      "“Fic.epub” is already on your Kindle. Queued copy: 2 MB, received 15 Dec. On the Kindle: 1 MB, 10 Dec. Replace it?",
+    );
+  });
+
+  it("the Kindle copy cannot be read → asks without the comparison; the copy is fetched into a temp path outside the spool and the temp is removed", async () => {
+    const item = docItem();
+    const f = fakes({ queued: { sizeBytes: 5, modifiedAt: 0 }, kindle: "unreadable" });
+    const { pipeline } = setup({ exists: async () => true, ...f }, { initial: [item], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.processDue([item], send);
+    expect(sent).toEqual([{ text: documentMessages.alreadyExists("Libro.pdf"), action: { action: "overwrite", itemId: "d-1" } }]);
+    expect(f.fetchFromKindle).toHaveBeenCalledWith(`${FOLDER}Libro.pdf`, expect.not.stringContaining(SPOOL), expect.anything());
+  });
+
+  it("the queued file cannot be read either → asks without the comparison", async () => {
+    const item = docItem();
+    const { pipeline } = setup({ exists: async () => true, ...fakes({ kindle: { sizeBytes: 1, modifiedAt: 1 } }) }, { initial: [item], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.processDue([item], send);
+    expect(sent[0]?.text).toBe(documentMessages.alreadyExists("Libro.pdf"));
+  });
+
+  it("a failing question send is not a pause: the item is retried later and the failure is not a Kindle notice", async () => {
+    const item = docItem();
+    const { pipeline, queue } = setup({ exists: async () => true, ...fakes({}) }, { initial: [item], now: () => 1 * MIN });
+    const send = vi.fn().mockRejectedValue(new Error("telegram down"));
+    await pipeline.processDue([item], send);
+    const [kept] = queue.items();
+    expect(kept).toBeDefined();
+    expect(kept).not.toHaveProperty("awaitingDecision");
+    expect(kept?.attempts).toBe(1);
+  });
+
+  it("a paused item is not retried, not even if handed to processDue again (never asked twice)", async () => {
+    const item = docItem();
+    const exists = vi.fn(async () => true);
+    const { pipeline, queue } = setup({ exists, ...fakes({}) }, { initial: [item], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.processDue([item], send);
+    const paused = queue.items()[0] as QueueItem;
+    await pipeline.processDue([paused], send);
+    expect(sent).toHaveLength(1);
+    expect(exists).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a restart (a fresh pipeline over the persisted item) the old buttons still work: Replace copies over", async () => {
+    const paused = docItem({ awaitingDecision: true });
+    const exists = vi.fn(async () => true);
+    const { pipeline, queue, deps } = setup({ exists }, { initial: [paused], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.answerQueuedDocument("d-1", "replace", send);
+    // same serialization chain, no existence check, copied into the document's folder
+    expect(exists).not.toHaveBeenCalled();
+    expect(deps.upload).toHaveBeenCalledWith(`${SPOOL}/d-1/Libro.pdf`, expect.objectContaining({ remotePath: FOLDER }));
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("d-1");
+    expect(sent).toEqual([{ text: "Delivered “Libro.pdf” to your Kindle.", action: undefined }]);
+  });
+
+  it("Keep removes the item and its spool file and confirms; nothing is copied", async () => {
+    const paused = docItem({ awaitingDecision: true });
+    const { pipeline, queue, deps } = setup({}, { initial: [paused], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.answerQueuedDocument("d-1", "keep", send);
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("d-1");
+    expect(deps.upload).not.toHaveBeenCalled();
+    expect(sent).toEqual([{ text: "OK, I kept “Libro.pdf” as it is on your Kindle and dropped the queued copy.", action: undefined }]);
+  });
+
+  it("an answer after the item is gone (or twice) → the expired-question reply, nothing touched", async () => {
+    const paused = docItem({ awaitingDecision: true });
+    const { pipeline, deps } = setup({}, { initial: [paused], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.answerQueuedDocument("d-1", "keep", send);
+    await pipeline.answerQueuedDocument("d-1", "replace", send);
+    await pipeline.answerQueuedDocument("never-existed", "replace", send);
+    expect(sent.slice(1).map((s) => s.text)).toEqual([documentMessages.confirmationExpired, documentMessages.confirmationExpired]);
+    expect(deps.upload).not.toHaveBeenCalled();
+  });
+
+  it("an id that is a fic item (not a document) is treated as expired and the fic is untouched", async () => {
+    const fic = queued({ id: "f-1" });
+    const { pipeline, queue, deps } = setup({}, { initial: [fic], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.answerQueuedDocument("f-1", "keep", send);
+    expect(sent.map((s) => s.text)).toEqual([documentMessages.confirmationExpired]);
+    expect(queue.items()).toHaveLength(1);
+    expect(deps.spool.discard).not.toHaveBeenCalled();
+  });
+
+  it("Replace while the Kindle is unreachable: the item stays queued with the approval kept, no question again", async () => {
+    const paused = docItem({ awaitingDecision: true });
+    const upload = vi.fn().mockRejectedValue(UNREACHABLE);
+    const exists = vi.fn(async () => true);
+    const { pipeline, queue } = setup({ upload, exists }, { initial: [paused], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.answerQueuedDocument("d-1", "replace", send);
+    const [kept] = queue.items();
+    expect(kept).toMatchObject({ id: "d-1", overwrite: true, attempts: 1 });
+    expect(kept).not.toHaveProperty("awaitingDecision");
+    expect(sent).toEqual([]);
+    // the next scheduled retry copies over without asking and without an existence check
+    upload.mockResolvedValue(undefined);
+    await pipeline.processDue([kept as QueueItem], send);
+    expect(exists).not.toHaveBeenCalled();
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(queue.items()).toEqual([]);
+    expect(sent.map((s) => s.text)).toEqual(["Delivered “Libro.pdf” to your Kindle."]);
+  });
+
+  it("a queued item with an approved overwrite is copied without the existence check", async () => {
+    const item = docItem({ overwrite: true });
+    const exists = vi.fn(async () => true);
+    const { pipeline, deps, queue } = setup({ exists }, { initial: [item], now: () => 1 * MIN });
+    const { sent, send } = recorder();
+    await pipeline.processDue([item], send);
+    expect(exists).not.toHaveBeenCalled();
+    expect(deps.upload).toHaveBeenCalledTimes(1);
+    expect(queue.items()).toEqual([]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("queueDocument stores an approved overwrite on the item", async () => {
+    const { pipeline, queue } = setup();
+    await pipeline.queueDocument({ fileName: "Libro.pdf", folder: FOLDER, detail: "Host is down", overwrite: true, fetch: async () => {} });
+    expect(queue.items()[0]).toMatchObject({ kind: "document", overwrite: true });
+  });
+
+  it("queueDocument without it leaves the field out (an ordinary queued document still asks)", async () => {
+    const { pipeline, queue } = setup();
+    await pipeline.queueDocument({ fileName: "Libro.pdf", folder: FOLDER, detail: "x", fetch: async () => {} });
+    expect(queue.items()[0]).not.toHaveProperty("overwrite");
+  });
+
+  it("an answer waits for the work in the chain: no copy overlaps another", async () => {
+    const paused = docItem({ awaitingDecision: true });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const order: string[] = [];
+    const upload = vi.fn(async (path: string) => {
+      order.push(`start ${path}`);
+      await gate;
+      order.push(`end ${path}`);
+    });
+    const other = queued({ id: "q-2", epubPath: `${SPOOL}/q-2/x.epub` });
+    const { pipeline } = setup({ upload }, { initial: [paused, other], now: () => 1 * MIN });
+    const { send } = recorder();
+    const a = pipeline.processDue([other], send);
+    const b = pipeline.answerQueuedDocument("d-1", "replace", send);
+    await new Promise((r) => setImmediate(r));
+    release();
+    await Promise.all([a, b]);
+    expect(order).toEqual([`start ${SPOOL}/q-2/x.epub`, `end ${SPOOL}/q-2/x.epub`, `start ${SPOOL}/d-1/Libro.pdf`, `end ${SPOOL}/d-1/Libro.pdf`]);
   });
 });
