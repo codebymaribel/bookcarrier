@@ -57,6 +57,19 @@ describe("readState", () => {
     expect((await createStateStore(path, () => 7).read()).corruptBackup).toBe(join(dir, "queue.json.corrupt-7"));
   });
 
+  it("a waitingForKindle item round-trips; any other value is dropped and the item kept (kindle-wait-queue S1)", async () => {
+    const store = createStateStore(path);
+    const waiting: QueueState = { version: 1, items: [{ ...item("1"), waitingForKindle: true }] };
+    await store.write(waiting);
+    expect(await store.read()).toEqual({ state: waiting });
+    for (const invalid of [false, "yes", 1, null]) {
+      await writeFile(path, JSON.stringify({ version: 1, items: [{ ...item("1"), waitingForKindle: invalid }] }));
+      const result = await store.read();
+      expect(result.corruptBackup).toBeUndefined();
+      expect(result.state).toEqual(stateWith("1"));
+    }
+  });
+
   const meta = {
     workId: "1",
     url: "https://archiveofourown.org/works/1",

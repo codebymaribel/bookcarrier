@@ -31,7 +31,7 @@ beforeEach(async () => {
     giveUpAfterMs: 30 * MIN,
     retryBackoffMinutes: [1, 2, 4, 8, 15],
     deferredRetryMs: 7_200_000,
-    deferredGiveUpAfterMs: 86_400_000,
+    deferredGiveUpAfterMs: 86_400_000, kindleRetryMs: 1_800_000,
     dailyCheckTime: undefined,
     dailyCheckPauseMs: 0,
     dailyCheckStatePath: join(root, "daily-check.json"),

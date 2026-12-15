@@ -18,6 +18,9 @@ export const DEFAULT_DEFERRED_RETRY_MS = 2 * HOUR;
 /** Rate-limit deferral: no deferred attempt is scheduled past this, from the first enqueue (S4). */
 export const DEFAULT_DEFERRED_GIVE_UP_AFTER_MS = 24 * HOUR;
 
+/** Kindle wait: an upload-stage item past the ladder is retried this often, with no limit (S2). */
+export const DEFAULT_KINDLE_RETRY_MS = 30 * MINUTE;
+
 /**
  * Delay before the next attempt after `attempts` failed retries: step `attempts` of the ladder.
  * `undefined` past the last step, which means "give up": the ladder ends exactly at the edge of the
@@ -65,9 +68,15 @@ export type FailureOptions = {
 
 /**
  * `giveUp`: the item was removed. `deferred`: it has JUST entered the deferred state (the owner is
- * told once, S5); a deferred item that fails again reports `deferred: false`.
+ * told once, S5); a deferred item that fails again reports `deferred: false`. `waitingForKindle`:
+ * likewise, it has JUST started waiting for the Kindle (kindle-wait-queue S3).
  */
-export type FailureOutcome = { giveUp: boolean; deferred: boolean; item: QueueItem };
+export type FailureOutcome = {
+  giveUp: boolean;
+  deferred: boolean;
+  waitingForKindle: boolean;
+  item: QueueItem;
+};
 
 export type Queue = {
   /** Snapshot of the pending items. */
@@ -88,6 +97,7 @@ export type QueueOptions = {
   giveUpAfterMs?: number;
   deferredRetryMs?: number;
   deferredGiveUpAfterMs?: number;
+  kindleRetryMs?: number;
   /** Called after every change, once it is persisted: the scheduler re-arms its timer here. */
   onChange?: () => void;
   now?: () => number;
@@ -108,6 +118,7 @@ export function createQueue(options: QueueOptions): Queue {
     giveUpAfterMs = DEFAULT_GIVE_UP_AFTER_MS,
     deferredRetryMs = DEFAULT_DEFERRED_RETRY_MS,
     deferredGiveUpAfterMs = DEFAULT_DEFERRED_GIVE_UP_AFTER_MS,
+    kindleRetryMs = DEFAULT_KINDLE_RETRY_MS,
     onChange = () => {},
     now = Date.now,
     newId = randomUUID,
@@ -178,10 +189,16 @@ export function createQueue(options: QueueOptions): Queue {
       let nextAttemptAt: number;
       let giveUp: boolean;
       let deferred = false;
+      let waitingForKindle = false;
+      const inHand = current.stage === "upload";
       if (current.deferred === true) {
-        // Already deferred: every transient failure waits the deferred delay, up to the limit (S4).
+        // Already deferred: every transient failure waits the deferred delay, up to the limit (S4),
+        // except a book already in hand, which only waits for the Kindle (kindle-wait-queue S1).
         nextAttemptAt = deferredAttempt;
-        giveUp = !deferralFits;
+        giveUp = !deferralFits && !inHand;
+      } else if (current.waitingForKindle === true) {
+        nextAttemptAt = at + kindleRetryMs;
+        giveUp = false;
       } else {
         const delay = backoffFor(attempts, backoffMs);
         const exhausted = delay === undefined || shouldGiveUp(current, at, giveUpAfterMs);
@@ -190,6 +207,11 @@ export function createQueue(options: QueueOptions): Queue {
           nextAttemptAt = deferredAttempt;
           giveUp = false;
           deferred = true;
+        } else if (exhausted && inHand) {
+          // The book is in hand and only the Kindle is missing: keep waiting, no limit (S1, S2).
+          nextAttemptAt = at + kindleRetryMs;
+          giveUp = false;
+          waitingForKindle = true;
         } else {
           nextAttemptAt = at + (delay ?? 0);
           giveUp = exhausted;
@@ -202,11 +224,12 @@ export function createQueue(options: QueueOptions): Queue {
         lastError: error,
         nextAttemptAt,
         ...(deferred && { deferred: true }),
+        ...(waitingForKindle && { waitingForKindle: true as const }),
       };
       if (giveUp) items = items.filter((i) => i.id !== id);
       else replace(next);
       await commit();
-      return { giveUp, deferred, item: { ...next } };
+      return { giveUp, deferred, waitingForKindle, item: { ...next } };
     },
 
     async remove(id) {

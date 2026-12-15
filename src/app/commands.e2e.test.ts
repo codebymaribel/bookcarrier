@@ -33,7 +33,7 @@ beforeEach(async () => {
     telegramToken: "1:x", ownerId: OWNER, kindleUser: "root", kindleHost: "h", sshKeyPath: "/k",
     downloadTimeoutMs: 1000, uploadTimeoutMs: 1000, sshConnectTimeoutSec: 1, kindlePort: 2222, remotePath: "/mnt/us/documents/",
     queuePath: join(root, "q.json"), followsPath: join(root, "f.json"), spoolDir: join(root, "spool"),
-    giveUpAfterMs: 7 * DAY, retryBackoffMinutes: [60], deferredRetryMs: 2 * 60 * MIN, deferredGiveUpAfterMs: 30 * DAY,
+    giveUpAfterMs: 7 * DAY, retryBackoffMinutes: [60], deferredRetryMs: 2 * 60 * MIN, deferredGiveUpAfterMs: 30 * DAY, kindleRetryMs: 30 * MIN,
     dailyCheckTime: "12:00", dailyCheckPauseMs: 0, dailyCheckStatePath: join(root, "dc.json"), configWarnings: [],
     documentFolders: new Map([["epub", "/mnt/us/documents/"]]),
   } as ResolvedConfig;

@@ -39,6 +39,8 @@ export type Config = {
   deferredRetryMs?: number;
   /** Rate-limit deferral: abandon a deferred request this long after it was first enqueued. */
   deferredGiveUpAfterMs?: number;
+  /** Kindle wait: once the ladder ran out on a book in hand, retry this often, with no limit. */
+  kindleRetryMs?: number;
 
   // document send (feature 3)
   /**
@@ -76,6 +78,7 @@ export const CONFIG_DEFAULTS = {
   retryBackoffMinutes: [1, 2, 4, 8, 15],
   deferredRetryMs: 7_200_000,
   deferredGiveUpAfterMs: 86_400_000,
+  kindleRetryMs: 1_800_000,
   dailyCheckTime: "12:00",
   dailyCheckPauseMs: 60_000,
   dailyCheckStatePath: join(homedir(), ".bookcarrier", "daily-check.json"),
@@ -104,6 +107,7 @@ type OptionalKey =
   | "retryBackoffMinutes"
   | "deferredRetryMs"
   | "deferredGiveUpAfterMs"
+  | "kindleRetryMs"
   | "dailyCheckTime"
   | "dailyCheckPauseMs"
   | "dailyCheckStatePath";
@@ -342,6 +346,12 @@ export function parseConfig(raw: unknown): ResolvedConfig {
     CONFIG_DEFAULTS.deferredGiveUpAfterMs,
     problems,
   );
+  const kindleRetryMs = optionalPositiveInt(
+    raw,
+    "kindleRetryMs",
+    CONFIG_DEFAULTS.kindleRetryMs,
+    problems,
+  );
   const dailyCheckPauseMs = optionalNonNegativeInt(
     raw,
     "dailyCheckPauseMs",
@@ -378,6 +388,7 @@ export function parseConfig(raw: unknown): ResolvedConfig {
     retryBackoffMinutes,
     deferredRetryMs,
     deferredGiveUpAfterMs,
+    kindleRetryMs,
     dailyCheckTime,
     dailyCheckPauseMs,
     dailyCheckStatePath: expandHome(dailyCheckStatePath),

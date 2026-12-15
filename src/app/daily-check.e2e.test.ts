@@ -9,6 +9,7 @@ import {
   messages,
 } from "../fanfic/index.js";
 import { dailyCheckMessages } from "../daily-check/index.js";
+import { DownloadFailedError } from "../fanfic/downloader.js";
 import { UploadFailedError } from "../kindle/index.js";
 import { createSpool } from "../retry-queue/index.js";
 import type { ResolvedConfig } from "../shared/index.js";
@@ -52,7 +53,7 @@ beforeEach(async () => {
     giveUpAfterMs: 7 * DAY,
     retryBackoffMinutes: [60],
     deferredRetryMs: 2 * 60 * MIN,
-    deferredGiveUpAfterMs: 30 * DAY,
+    deferredGiveUpAfterMs: 30 * DAY, kindleRetryMs: 1_800_000,
     dailyCheckTime: "12:00",
     dailyCheckPauseMs: 0,
     dailyCheckStatePath: join(root, "dc.json"),
@@ -87,11 +88,15 @@ async function seedFollows(fics: { id: string; chapters: number; remoteFile?: st
   await writeFile(cfg.followsPath, JSON.stringify({ version: 1, followed, recent: [] }));
 }
 
-/** One boot of the daemon over the temp files; `remote` is what AO3 "says", `world.kindleUp` the Kindle. */
+/**
+ * One boot of the daemon over the temp files; `remote` is what AO3 "says", `world.kindleUp` the Kindle,
+ * `world.ao3Up` whether a download succeeds (a failed one is not recorded in `downloadCalls`).
+ */
 function world(remote: Remote) {
   const w = {
     remote,
     kindleUp: false,
+    ao3Up: true,
     owner: [] as Owner[],
     metaCalls: [] as string[],
     downloadCalls: [] as string[],
@@ -103,6 +108,7 @@ function world(remote: Remote) {
     }),
     download: vi.fn(async (_url: string, dir: string, opts: { workId?: string }) => {
       const id = opts.workId!;
+      if (!w.ao3Up) throw new DownloadFailedError("timeout", "fanficfare timed out");
       w.downloadCalls.push(id);
       const file = `T${id}-v${w.downloadCalls.length}.epub`;
       await writeFile(join(dir, file), "epub");
@@ -166,7 +172,7 @@ describe("e2e daily check (feature 6)", () => {
     await idle(w);
     const item = w.daemon.queue.items()[0]!;
     expect(item).toMatchObject({ stage: "upload", updateFrom: 12, updateTo: 14 });
-    expect(w.owner.map((o) => o.text)).toEqual([messages.queuedUpload("T1", "Host is down", 10080)]);
+    expect(w.owner.map((o) => o.text)).toEqual([messages.queuedUpload("T1", "Host is down")]);
     expect((await followed())[0]!.chapters).toBe(12);
     expect(w.metaCalls).toEqual(["1"]);
 
@@ -190,8 +196,10 @@ describe("e2e daily check (feature 6)", () => {
 
   it("R6.8; criteria 25, 31: an update the queue gave up on is not enqueued again at the same count, and is at a higher one", async () => {
     cfg = { ...cfg, giveUpAfterMs: 30 * MIN, retryBackoffMinutes: [10] };
+    // Only a download gives up: a book in hand waits for the Kindle with no limit (kindle-wait-queue S1).
     await seedFollows([{ id: "1", chapters: 12 }]);
     const w = world({ "1": meta("1", 14) });
+    w.ao3Up = false;
     await boot(w);
     await vi.waitFor(() => expect(w.daemon.queue.items()).toHaveLength(1));
     await idle(w);
@@ -202,15 +210,16 @@ describe("e2e daily check (feature 6)", () => {
     await vi.waitFor(() => expect(w.daemon.queue.items()).toEqual([]));
     await vi.waitFor(async () => expect((await dcState()).gaveUp).toEqual({ "1": 14 }));
     expect(w.owner.map((o) => o.text)).toEqual([
-      messages.queuedUpload("T1", "Host is down", 30),
+      messages.queuedDownload("fanficfare timed out", 30),
       expect.stringContaining("I gave up on"),
     ]);
     const ownerBefore = w.owner.length;
 
     // the same count the next day: nothing downloaded, enqueued or sent
+    w.ao3Up = true;
     await nextDay(w);
     expect(w.metaCalls).toEqual(["1", "1"]);
-    expect(w.downloadCalls).toEqual(["1"]);
+    expect(w.downloadCalls).toEqual([]);
     expect(w.daemon.queue.items()).toEqual([]);
     expect(w.owner).toHaveLength(ownerBefore);
     expect((await dcState()).gaveUp).toEqual({ "1": 14 });
@@ -234,6 +243,7 @@ describe("e2e daily check (feature 6)", () => {
     await boot(w);
     await idle(w); // the first check finds nothing
     const replies: string[] = [];
+    w.ao3Up = false; // only a download gives up (kindle-wait-queue S1)
     await w.daemon.pipeline.handle(link("2"), async (text) => {
       replies.push(text);
     });
@@ -249,6 +259,7 @@ describe("e2e daily check (feature 6)", () => {
 
     w.remote["2"] = meta("2", 13);
     w.kindleUp = true;
+    w.ao3Up = true;
     const downloadsBefore = w.downloadCalls.length;
     await nextDay(w);
     await vi.waitFor(() =>
@@ -353,7 +364,7 @@ describe("e2e daily check (feature 6)", () => {
     await vi.waitFor(async () => expect((await followed()).map((f) => f.workId)).toEqual(["1", "3", "5"]));
     await idle(w);
     expect(w.owner.map((o) => o.text)).toEqual([
-      messages.queuedUpload("T1", "Host is down", 10080),
+      messages.queuedUpload("T1", "Host is down"),
       dailyCheckMessages.completeUnfollowed("T2"),
       dailyCheckMessages.noLongerOnAo3("T4"),
     ]);

@@ -116,6 +116,7 @@ export async function createDaemon(config: ResolvedConfig, options: DaemonOption
     giveUpAfterMs: config.giveUpAfterMs,
     deferredRetryMs: config.deferredRetryMs,
     deferredGiveUpAfterMs: config.deferredGiveUpAfterMs,
+    kindleRetryMs: config.kindleRetryMs,
     onChange: () => scheduler?.reschedule(),
   });
 

@@ -157,6 +157,9 @@ function errorText(err: unknown): string {
  * or gives up past the window: spool cleaned and owner told the last error (R4, R6.4). A permanent
  * failure on a retry is removed and reported.
  *
+ * Kindle wait (kindle-wait-queue): an upload-stage item (the EPUB is in the spool) never gives up;
+ * past the ladder it is retried every `kindleRetryMs` and the owner is told once to check the Kindle.
+ *
  * Rate-limit deferral: when the window runs out while AO3 still answers 429, the item is kept as
  * deferred (spool and all), the owner is told once, and it is retried every `deferredRetryMs`
  * until `deferredGiveUpAfterMs` after its first enqueue. While any item is deferred, a new link is
@@ -407,7 +410,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
           await say(
             result === undefined
               ? messages.queuedDownload(errorText(err), windowMinutes)
-              : messages.queuedUpload(result.title, errorText(err), windowMinutes),
+              : messages.queuedUpload(result.title, errorText(err)),
           );
           return {
             kind: "queued",
@@ -489,6 +492,12 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
           notify,
           messages.deferred(name, outcome.item.nextAttemptAt - now(), deferredLimitHours),
         );
+        return;
+      }
+      if (outcome.waitingForKindle) {
+        // kindle-wait-queue S1–S3: the book is in hand, only the Kindle is missing; told once, kept.
+        logger.warn("waiting for the Kindle", { id: current.id, nextAttemptAt: outcome.item.nextAttemptAt });
+        await safely(notify, messages.waitingForKindle(name, outcome.item.nextAttemptAt - now()));
         return;
       }
       if (!outcome.giveUp) return;
