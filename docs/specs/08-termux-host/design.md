@@ -76,7 +76,7 @@ exec node dist/index.js
 
 runit calls `finish <exit code> <signal>`; the exit code is `-1` when the process died by a signal.
 
-- `0` → `sv down .` (the cwd is the service directory) so runsv does not relaunch it (R2.2). If the stop was requested with `sv down`, the service is already down and this is a no-op.
+- `0` → nothing. runit itself keeps a service down after `sv down` (want down) and relaunches it after `sv restart` (want up). Calling `sv down .` here would cancel every restart, including the deploy's (bug found during implementation, L12).
 - Anything else → `sleep 10`, after which runsv relaunches (R2.3).
 
 The delay and the binaries are overridable (`BOOKCARRIER_SLEEP`, `BOOKCARRIER_SV`) for the tests.
@@ -143,7 +143,8 @@ The delay and the binaries are overridable (`BOOKCARRIER_SLEEP`, `BOOKCARRIER_SV
 | Deploy: `rsync` or `pnpm install` fails on the box | Stops before the swap; `~/bookcarrier` and the service untouched |
 | Deploy: alias unreachable | `ssh` fails at step 2, so it stops there |
 | Deploy: swap fails half-way | Message names the step; `~/bookcarrier.prev` still holds the previous copy for a manual `mv` back |
-| Daemon exits 0 | `finish` → `sv down`, not relaunched |
+| Daemon exits 0 after `stop` / `sv down` | runit keeps it down (`finish` does nothing) |
+| Daemon exits 0 after `restart` / deploy | runit relaunches it at once |
 | Daemon exits 1 (409, bad token) or dies by a signal | `finish` sleeps 10 s, runsv relaunches |
 | `bookcarrierctl` on a box without the service | `status` → `not-installed`, exit 3; `start`/`stop`/`restart`/`logs` → message, exit 1 |
 | `queue.json` unreadable | `status` shows `?` counts, as on macOS |
@@ -156,7 +157,7 @@ The delay and the binaries are overridable (`BOOKCARRIER_SLEEP`, `BOOKCARRIER_SV
 
 ## Testing approach
 
-- `hosts/termux/test/service.test.ts`: `finish` with `0`, `1` and `-1`, through fake `sv` and `sleep` that record their calls. Asserts `sv down .` only on 0, `sleep 10` otherwise, and the exit codes. `run` is checked structurally: it `exec`s `node dist/index.js` from `$HOME/bookcarrier` with stderr merged.
+- `hosts/termux/test/service.test.ts`: `finish` with `0`, `1` and `-1`, through fake `sv` and `sleep` that record their calls. Asserts no call on 0 (L12), `sleep 10` otherwise, and the exit codes. `run` is checked structurally: it `exec`s `node dist/index.js` from `$HOME/bookcarrier` with stderr merged.
 - `hosts/termux/test/bookcarrierctl.test.ts`, with a temp `HOME` and `PREFIX`, fake `sv` (canned `run:`/`down:`/missing outputs) and the real `node` for the queue count:
   - every subcommand: exit code, exact stdout and stderr, recorded `sv` calls;
   - `install` idempotent, copies with mode 755, boot script placed; `uninstall` keeps `~/.bookcarrier`;

@@ -42,7 +42,7 @@ Bookcarrier can run on any system its owner chooses. The daemon (`src/`) stays h
 - R2.1: `hosts/termux/` shall provide a runit service for the daemon:
   - a `run` script that starts `node dist/index.js` from `~/bookcarrier` with Termux's `PATH` and sends stderr to the log;
   - a `log/run` script that writes the log with `svlogd`.
-- R2.2: When the daemon exits with code 0, the service shall stay down and not be relaunched.
+- R2.2: When the owner stops the service (`bookcarrierctl stop` or `sv down`), the daemon shall exit 0 and the service shall stay down. When the owner restarts it (`bookcarrierctl restart`, `sv restart`, or the end of a deploy), the daemon shall exit 0 and be relaunched at once. (_Changed 2026-12-11, L12: first "any exit 0 stays down", which cancelled every restart under runit._)
 - R2.3: When the daemon exits with any other code (for example 1 on a 409 or a bad token), the service shall relaunch it only after a 10-second delay.
 - R2.4: `hosts/termux/` shall provide a Termux:Boot script that takes the wake lock, starts `sshd` and starts the runit supervisor, so the service comes back after a reboot without opening Termux.
 
@@ -92,7 +92,9 @@ Bookcarrier can run on any system its owner chooses. The daemon (`src/`) stays h
 - R7.2: `hosts/termux/README.md` shall be the Termux install guide:
   - Termux and Termux:Boot from GitHub, and opening Termux:Boot once;
   - `pkg install nodejs-lts python clang make sqlite openssh termux-services` and `pip install fanficfare`;
-  - the box settings: `sleep_timeout -1`, and never sleeping the box with its remote;
+  - the box settings: `sleep_timeout -1`, never sleeping the box with its remote, and HDMI-CEC auto-off disabled when it is plugged into a TV (_added 2026-12-14, L21_);
+  - starting the runit supervisor after installing `termux-services`, before the first deploy (_added 2026-12-14, L21_);
+  - an AO3 login in `personal.ini` for works restricted to registered users (_added 2026-12-14, L21_);
   - SSH: key-only `sshd` on the box, and the SSH alias on the dev machine;
   - the Kindle key with `chmod 600`, and the one-time registration of the Kindle's host key;
   - `config.json` with `sshKeyPath` inside the Termux home, and `personal.ini`, both `chmod 600`;
