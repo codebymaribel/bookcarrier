@@ -54,6 +54,9 @@ export const messages = {
   waitingForKindle: (name: string, retryInMs: number) =>
     `I still can't reach your Kindle, so “${name}” hasn't been sent yet. Please check that it's on, awake and on the Wi-Fi. ` +
     `I'll try again in about ${formatWait(retryInMs)} and keep trying until it gets there.`,
+  /** kindle-wait-queue T5b: a queued item's spool file is gone, so it can never be sent; dropped, told once. */
+  savedCopyLost: (name: string) =>
+    `I lost the saved copy of “${name}”, so I can't send it to your Kindle. Share the link again (or send the file again) to retry.`,
   /** Feature 2, R4.1 + R6.4 */
   gaveUp: (name: string, lastError: string, windowMinutes: number) =>
     `I gave up on “${name}” after ${windowMinutes} minutes of retries. Last error: ${lastError}. ` +

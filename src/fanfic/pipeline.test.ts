@@ -117,6 +117,8 @@ function setup(overrides: Partial<PipelineDeps> = {}, opts: { initial?: QueueIte
     newId: () => `req-${++ids}`,
     logger,
     now: opts.now ?? (() => 0),
+    // The tests use fake spool paths: every saved copy "exists" unless a test says otherwise.
+    savedCopyExists: async () => true,
     follows: { onDelivered: async () => ({ kind: "none" }) },
     removeFromKindle: vi.fn(async (path: string) => {
       events.push(`remove ${path}`);
@@ -2510,5 +2512,101 @@ describe("a followed fic that grows while its older copy waits in the queue (kin
     expect(queue.items()).toEqual([]);
     expect(upload).toHaveBeenCalledTimes(2);
     expect(sent).toHaveLength(2);
+  });
+});
+
+describe("a queued item whose saved copy is missing is dropped (kindle-wait-queue T5b, S1)", () => {
+  const missing = async () => false;
+  const lost = (name: string) => `I lost the saved copy of “${name}”, so I can't send it to your Kindle. Share the link again (or send the file again) to retry.`;
+  const docItem = (overrides: Partial<QueueItem> = {}): QueueItem =>
+    queued({
+      id: "d-1",
+      url: "document:Libro.pdf",
+      epubPath: `${SPOOL}/d-1/Libro.pdf`,
+      title: "Libro.pdf",
+      kind: "document",
+      remoteFolder: "/mnt/us/documents/pdfs/",
+      fileName: "Libro.pdf",
+      ...overrides,
+    });
+
+  it("message text is exact", () => {
+    expect(messages.savedCopyLost("Title")).toBe(lost("Title"));
+  });
+
+  it("fic retry: removed, spool discarded, told once, no upload", async () => {
+    const item = queued({});
+    const { pipeline, notices, notify, queue, deps } = setup({ savedCopyExists: missing }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("q-1");
+    expect(notices).toEqual([lost("Title")]);
+    expect(deps.upload).not.toHaveBeenCalled();
+  });
+
+  it("a waiting (waitingForKindle) fic: same", async () => {
+    const item = queued({ attempts: 20, waitingForKindle: true });
+    const { pipeline, notices, notify, queue, deps } = setup({ savedCopyExists: missing }, { initial: [item], now: () => 10 * HOUR });
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("q-1");
+    expect(notices).toEqual([lost("Title")]);
+    expect(deps.upload).not.toHaveBeenCalled();
+  });
+
+  it("queued document retry: same, with the document name; no existence check on the Kindle", async () => {
+    const item = docItem();
+    const exists = vi.fn(async () => false);
+    const { pipeline, notices, notify, queue, deps } = setup({ savedCopyExists: missing, exists }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("d-1");
+    expect(notices).toEqual([lost("Libro.pdf")]);
+    expect(deps.upload).not.toHaveBeenCalled();
+    expect(exists).not.toHaveBeenCalled();
+  });
+
+  it("Replace answer on a document: same", async () => {
+    const item = docItem({ awaitingDecision: true });
+    const { pipeline, queue, deps } = setup({ savedCopyExists: missing }, { initial: [item], now: () => 1 * MIN });
+    const sent: string[] = [];
+    await pipeline.answerQueuedDocument("d-1", "replace", async (t) => void sent.push(t));
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("d-1");
+    expect(sent).toEqual([lost("Libro.pdf")]);
+    expect(deps.upload).not.toHaveBeenCalled();
+  });
+
+  it("an update item: the gaveUp hook runs", async () => {
+    const item = queued({ updateFrom: 2, updateTo: 4 });
+    const gaveUp = vi.fn();
+    const { pipeline, notify, queue } = setup(
+      { savedCopyExists: missing, updates: { gaveUp, deliveredManually: vi.fn() } },
+      { initial: [item], now: () => 1 * MIN },
+    );
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([]);
+    expect(gaveUp).toHaveBeenCalledExactlyOnceWith({ workId: "65164981", chapters: 4 });
+  });
+
+  it("file present: unchanged (delivered)", async () => {
+    const item = queued({});
+    const check = vi.fn(async () => true);
+    const { pipeline, notices, notify, queue, deps } = setup({ savedCopyExists: check }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(check).toHaveBeenCalledWith(item.epubPath);
+    expect(deps.upload).toHaveBeenCalledWith(item.epubPath, expect.anything());
+    expect(queue.items()).toEqual([]);
+    expect(notices).toEqual([messages.delivered("Title")]);
+  });
+
+  it("a download-stage retry that just downloaded the file is not checked", async () => {
+    const item = queued({ stage: "download" });
+    delete item.epubPath;
+    const check = vi.fn(async () => false);
+    const { pipeline, notices, notify } = setup({ savedCopyExists: check }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(check).not.toHaveBeenCalled();
+    expect(notices).toEqual([messages.delivered("Title")]);
   });
 });

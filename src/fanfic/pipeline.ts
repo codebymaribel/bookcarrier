@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Logger, ResolvedConfig } from "../shared/index.js";
@@ -58,6 +58,8 @@ export type PipelineDeps = {
   fetchFromKindle?: typeof defaultFetchFromKindle;
   /** Kindle wait queue (S5): size, date and AO3 chapters of a local file. Defaults to the real reader. */
   inspect?: typeof defaultInspectFile;
+  /** Kindle wait queue (T5b): whether a queued item's spool file is still a regular file. Defaults to the real `stat`. */
+  savedCopyExists?: (path: string) => Promise<boolean>;
   /** Clock for the cooldown message; defaults to `Date.now`. */
   now?: () => number;
   /** Feature 5: decides, after each delivery, whether to offer Follow (R3.1, R6). */
@@ -176,6 +178,21 @@ function workIdOf(url: string): string {
   return link.ok ? link.workId : url;
 }
 
+/** A queued item's spool file is gone: it can never be sent, so it is dropped as a permanent failure. */
+class SavedCopyLost extends Error {
+  constructor(readonly name: string) {
+    super(`the saved copy of ${name} is missing`);
+  }
+}
+
+async function regularFileExists(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The short error text kept in the queue and shown on give-up. */
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -218,6 +235,14 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
   const exists = deps.exists ?? existsOnKindle;
   const fetchFromKindle = deps.fetchFromKindle ?? defaultFetchFromKindle;
   const inspect = deps.inspect ?? defaultInspectFile;
+  const savedCopyExists = deps.savedCopyExists ?? regularFileExists;
+
+  /** Before any Kindle copy of a queued item: its spool file must still be there, else it is permanent. */
+  const requireSavedCopy = async (item: QueueItem): Promise<void> => {
+    if (item.epubPath === undefined) return; // damaged items keep their existing "no EPUB" handling
+    if (await savedCopyExists(item.epubPath)) return;
+    throw new SavedCopyLost(item.fileName ?? item.title ?? item.url);
+  };
 
   const uploadOptions: UploadOptions = {
     sshKeyPath: config.sshKeyPath,
@@ -381,6 +406,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         return;
       }
       try {
+        await requireSavedCopy(item);
         await copyDocument(item, reply);
       } catch (err) {
         // Replace: the owner approved, so a retry must not ask again whatever made the copy fail.
@@ -662,6 +688,14 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
    * the item and says so; a transient one is recorded and rescheduled, with the one-time notices.
    */
   const failedRetry = async (current: QueueItem, err: unknown, notify: Send): Promise<void> => {
+    if (err instanceof SavedCopyLost) {
+      logger.warn("the saved copy of a queued item is missing; dropping it", { id: current.id, name: err.name });
+      await queue.remove(current.id);
+      await discard(current.id);
+      await safely(notify, messages.savedCopyLost(err.name));
+      gaveUpHook(current);
+      return;
+    }
     if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId: workIdOf(current.url) });
     else logger.warn("retry failed", { id: current.id, error: err, stderr: stderrOf(err) });
     if (
@@ -740,6 +774,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         const result = await download(current.id, current.url, workId.ok ? workId.workId : "unknown");
         current = await queue.promoteToUpload(current.id, result.filePath, result.title, result.meta);
       }
+      if (item.stage === "upload") await requireSavedCopy(current);
       if (current.kind === "document") {
         await deliverDocument(current, notify);
         return;
