@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# box — run from the dev machine: deploy to the Termux box and look at it over SSH (feature 8).
+# Bash 3.2 compatible. The box is reached through the SSH alias in BOOKCARRIER_BOX, so no IP,
+# port or key lives in the repo. See docs/specs/08-termux-host/design.md.
+set -euo pipefail
+
+# --- Repo root, resolved from this script's own location (it lives in <repo>/hosts/termux/bin) ---
+resolve_repo() {
+  local src="${BASH_SOURCE[0]}" dir
+  while [ -L "$src" ]; do
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    case "$src" in
+      /*) ;;
+      *) src="$dir/$src" ;;
+    esac
+  done
+  cd -P "$(dirname "$src")/../../.." && pwd
+}
+
+ALIAS="${BOOKCARRIER_BOX:-bookcarrier-box}"
+SSH="${BOOKCARRIER_SSH:-ssh}"
+RSYNC="${BOOKCARRIER_RSYNC:-rsync}"
+PNPM="${BOOKCARRIER_PNPM:-pnpm}"
+REPO="$(resolve_repo)"
+
+# The box's own bookcarrierctl, as the remote shell expands it.
+REMOTE_CTL='~/bookcarrier/hosts/termux/bin/bookcarrierctl'
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: box <command>
+
+Commands:
+  deploy                  Build, test, copy to the box, install dependencies and restart the service
+  status [--porcelain]    Show the box's bookcarrierctl status
+  logs [-f|--follow]      Show the box's service log; -f keeps following it
+  shell                   Open a shell on the box, in ~/bookcarrier
+  help                    Show this help
+
+The box is reached through the SSH alias in BOOKCARRIER_BOX (default: bookcarrier-box).
+USAGE
+}
+
+usage_error() {
+  if [ -n "${1:-}" ]; then echo "$1" >&2; fi
+  usage
+  exit 2
+}
+
+# step <name> <command…>: announces the step and runs it; a failure stops the deploy (R4.3).
+step() {
+  local name="$1"
+  shift
+  echo "==> $name"
+  "$@" || {
+    echo "deploy failed at: $name" >&2
+    exit 1
+  }
+}
+
+cmd_deploy() {
+  if [ $# -gt 0 ]; then usage_error "Unknown option: $1"; fi
+  cd "$REPO"
+  step "build" "$PNPM" build
+  step "tests" "$PNPM" test
+  # Steps up to the swap never touch ~/bookcarrier, so the running service is left as it was.
+  step "prepare the box" "$SSH" "$ALIAS" \
+    'rm -rf ~/.bookcarrier-deploy/next && mkdir -p ~/.bookcarrier-deploy/next'
+  # Explicit paths only: config, state, spool and keys never go to the box (R4.6).
+  step "copy to the box" "$RSYNC" -a --relative dist package.json pnpm-lock.yaml hosts/termux \
+    "$ALIAS:.bookcarrier-deploy/next/"
+  step "install dependencies on the box" "$SSH" "$ALIAS" \
+    'cd ~/.bookcarrier-deploy/next && pnpm install --prod --frozen-lockfile'
+  step "swap the new copy in" "$SSH" "$ALIAS" \
+    'rm -rf ~/bookcarrier.prev && { [ ! -d ~/bookcarrier ] || mv ~/bookcarrier ~/bookcarrier.prev; } && mv ~/.bookcarrier-deploy/next ~/bookcarrier'
+  step "install the service and restart it" "$SSH" "$ALIAS" \
+    "$REMOTE_CTL install && $REMOTE_CTL restart"
+  echo "Deployed to $ALIAS."
+}
+
+cmd_status() {
+  local args=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --porcelain) args=" --porcelain" ;;
+      *) usage_error "Unknown option: $1" ;;
+    esac
+    shift
+  done
+  exec "$SSH" "$ALIAS" "$REMOTE_CTL status$args"
+}
+
+cmd_logs() {
+  local follow=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -f | --follow) follow=1 ;;
+      *) usage_error "Unknown option: $1" ;;
+    esac
+    shift
+  done
+  # -t so Ctrl-C reaches tail on the box.
+  if [ "$follow" = "1" ]; then
+    exec "$SSH" -t "$ALIAS" "$REMOTE_CTL logs -f"
+  fi
+  exec "$SSH" "$ALIAS" "$REMOTE_CTL logs"
+}
+
+cmd_shell() {
+  if [ $# -gt 0 ]; then usage_error "Unknown option: $1"; fi
+  # shellcheck disable=SC2016 # expanded by the box's shell, not here
+  exec "$SSH" -t "$ALIAS" 'cd ~/bookcarrier && exec "${SHELL:-bash}" -l'
+}
+
+main() {
+  if [ $# -eq 0 ]; then usage_error; fi
+  local command="$1"
+  shift
+  case "$command" in
+    deploy) cmd_deploy "$@" ;;
+    status) cmd_status "$@" ;;
+    logs) cmd_logs "$@" ;;
+    shell) cmd_shell "$@" ;;
+    help | -h | --help)
+      if [ $# -gt 0 ]; then usage_error "Unknown option: $1"; fi
+      usage
+      ;;
+    *) usage_error "Unknown command: $command" ;;
+  esac
+}
+
+main "$@"
