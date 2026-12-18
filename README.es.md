@@ -341,7 +341,7 @@ El proyecto se construye primero con especificaciones. Cada feature tiene su car
 | 5   | Botón “Follow” y seguimiento de capítulos                     | ✅ Hecha        |
 | 6   | Revisión diaria de capítulos nuevos                           | ✅ Hecha        |
 | 7   | Comandos `/list`, `/drop`, `/status`                          | ✅ Hecha        |
-| 8   | Correr en cualquier host; host Termux para un TV box Android  | 🚧 En curso     |
+| 8   | Correr en cualquier host; host Termux para un TV box Android  | ✅ Hecha        |
 
 ## Limitaciones conocidas
 

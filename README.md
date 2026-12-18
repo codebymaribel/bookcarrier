@@ -339,7 +339,7 @@ The project is built spec-first. Each feature has its own folder in [`docs/specs
 | 5   | “Follow” button and chapter tracking                  | ✅ Done      |
 | 6   | Daily update check for new chapters                   | ✅ Done      |
 | 7   | `/list`, `/drop`, `/status` commands                  | ✅ Done      |
-| 8   | Run on any host; Termux host for an Android TV box    | 🚧 In progress |
+| 8   | Run on any host; Termux host for an Android TV box    | ✅ Done      |
 
 ## Known limitations
 
