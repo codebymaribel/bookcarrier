@@ -46,7 +46,7 @@ This covers the common case well: the Kindle with sleeping WiFi, which comes bac
 
 ### R4 — Giving up
 
-- R4.1: When the time elapsed since an item's first enqueue exceeds the configured window (by default 30 minutes), the system shall give up on the item, remove it from the queue and notify the owner that it was abandoned, stating the last error. Exception: a download still failing with AO3's rate limit is deferred instead (R8).
+- R4.1: When the time elapsed since an item's first enqueue exceeds the configured window (by default 30 minutes), the system shall give up on the item, remove it from the queue and notify the owner that it was abandoned, stating the last error. Exception: a download still failing with AO3's rate limit is deferred instead (R8). Since R9, an item at stage `upload` is never given up.
 - R4.2: When an item is abandoned and had an EPUB in the spool, the system shall delete that file.
 
 ### R5 — File spool
@@ -84,7 +84,7 @@ AO3 can answer `429 Too Many Requests` for hours, longer than the 30-minute wind
 - R8.4: When a deferred item's next attempt would land later than the configured limit (`deferredGiveUpAfterMs`, by default 24 hours) after its first enqueue, the system shall give up on it, delete its spool and notify the owner with the last error.
 - R8.5: While at least one item is deferred, when a new link arrives, the system shall not download it: it shall enqueue it as deferred at stage `download`, scheduled with the earliest deferred item's next attempt, and tell the owner when it will be tried.
 - R8.6: When a deferred retry fails with the rate limit again, the system shall not send to AO3 any other deferred download that became due at or before that failure; those wait another deferral delay.
-- R8.7: Only rate-limit failures shall be deferred; every other failure keeps R4.1. A deferred item stays deferred through its upload stage.
+- R8.7: Only rate-limit failures shall be deferred; every other failure keeps R4.1. ~~A deferred item stays deferred through its upload stage.~~ Superseded by R9: once downloaded it is no longer deferred.
 - R8.8: The deferred state shall be persisted with the item (R2), so it survives a restart.
 
 ## Out of scope for this feature
@@ -94,6 +94,16 @@ AO3 can answer `429 Too Many Requests` for hours, longer than the 30-minute wind
 - `/list`, `/drop`, `/status` commands (feature 7) — although `/status` will read the queue we build here.
 - Migrating state to SQLite (only if JSON becomes a problem).
 - Log rotation.
+
+### R9 — Waiting for the Kindle (added 2026-12-15)
+
+A downloaded book whose only problem is an unreachable Kindle is no longer abandoned. The specs (S1–S8, with the owner's words), the decisions and the commits live in [`odd/tasks/kindle-wait-queue.md`](../../../odd/tasks/kindle-wait-queue.md); this section only records what it changes here.
+
+- R9.1: An item at stage `upload` is never given up (overrides R4.1 for that stage). After the backoff ladder it is retried every `kindleRetryMs` (default 30 minutes) until delivered (kindle-wait-queue S1, S2).
+- R9.2: When it enters that cadence the owner is told once to check the Kindle; later failures are silent (S3).
+- R9.3: Promoting a deferred item to stage `upload` clears `deferred`, so it follows R9.1 and no longer holds AO3's cooldown (overrides R8.7's last sentence).
+- R9.4: An `upload` item whose saved copy is definitely missing is removed and the owner told once.
+- R9.5: Documents (feature 3) also use this queue when the Kindle is unreachable (S4–S6).
 
 ## Acceptance criteria (Given/When/Then)
 

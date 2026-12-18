@@ -86,10 +86,10 @@ A file (EPUB, MOBI or PDF) sent to the Telegram bot ends up on the Kindle, in th
 - R7.1: The system shall send the document with the existing upload (feature 1's R5), to the document's destination folder (`documentFolders[extension]`), under the sanitized name.
 - R7.1a: Every folder in `documentFolders` must exist on the Kindle, as `remotePath` must (feature 1's R5.9): `scp` does not create directories. If it does not exist, the send fails and is reported as a send failure.
 - R7.2: When the copy finishes successfully, the system shall notify the owner of the delivery, including the file name.
-- R7.3: When the copy fails because the Kindle is unreachable, the system shall notify the owner, asking them to send the file again when the Kindle is awake, and shall **not** enqueue it. (Documents never use feature 2's queue.)
+- R7.3: When the copy fails because the Kindle is unreachable, the system shall notify the owner, asking them to send the file again when the Kindle is awake, and shall **not** enqueue it. (Documents never use feature 2's queue.) **Superseded (2026-12-15):** the document is saved and queued instead, and retried until the Kindle answers; see R10.
 - R7.4: When the copy fails because of a configuration problem (key, binary), the system shall report the configuration error, as in feature 1.
 - R7.5: The system shall delete the request's temporary directory when the request ends, whether it succeeded or failed.
-- R7.6: The system shall not store documents in feature 2's spool directory. (The spool's startup reconcile would delete them.)
+- R7.6: The system shall not store documents in feature 2's spool directory. (The spool's startup reconcile would delete them.) **Superseded (2026-12-15):** a queued document is stored in the spool under its queue item; the reconcile keeps it. See R10.
 
 ### R8 — Configuration
 
@@ -115,6 +115,14 @@ A file (EPUB, MOBI or PDF) sent to the Telegram bot ends up on the Kindle, in th
 
 - R9.1: Every new text for the owner shall live in `messages.ts`, in plain text (no `parse_mode`), so that a file name with `_`, `*` or `[` can never break the message.
 - R9.2: The system shall acknowledge an accepted document before the existence check, so that the owner knows it is being handled.
+
+### R10 — Queued documents (added 2026-12-15)
+
+Documents now wait for the Kindle like fics. The specs (S1–S8, with the owner's words), the decisions and the commits live in [`odd/tasks/kindle-wait-queue.md`](../../../odd/tasks/kindle-wait-queue.md); this section only records what it changes here.
+
+- R10.1: When the Kindle is unreachable at the existence check (R4) or at the copy (R7), including after the owner tapped "Replace", the document is downloaded into feature 2's spool and queued at stage `upload`; it is never given up (overrides R7.3, R7.6). A configuration error still follows R7.4 (kindle-wait-queue S4, S6).
+- R10.2: When a queued document reaches the Kindle and a file with its name already exists, the owner is asked Replace / Keep once and the item waits, paused, until answered. The question compares chapter counts when both files are AO3 FanFicFare EPUBs, and size and date otherwise (S5).
+- R10.3: A document queued after "Replace" carries the approved overwrite and is not asked again (S4).
 
 ## Out of scope for this feature
 
