@@ -126,7 +126,7 @@ function chatIO(ctx: Context): ChatIO {
  */
 export function createBot(
   config: Pick<ResolvedConfig, "telegramToken" | "ownerId"> & DocumentConfig,
-  pipeline: Pick<Pipeline, "handle">,
+  pipeline: Pick<Pipeline, "handle"> & Partial<Pick<Pipeline, "queueDocument">>,
   grammy?: BotConfig<Context>,
   documents?: DocumentFlow,
   follows?: Pick<Follows, "follow" | "unfollow">,
@@ -135,7 +135,13 @@ export function createBot(
   const bot = new Bot(config.telegramToken, grammy);
   const docs =
     documents ??
-    createDocumentFlow(config, { download: telegramDownloader(config, (fileId) => bot.api.getFile(fileId)) });
+    createDocumentFlow(config, {
+      download: telegramDownloader(config, (fileId) => bot.api.getFile(fileId)),
+      // Kindle wait queue (S4): an unreachable Kindle hands the document to the pipeline's queue.
+      ...(pipeline.queueDocument !== undefined && {
+        queueDocument: (input) => pipeline.queueDocument?.(input) ?? Promise.resolve(),
+      }),
+    });
   const logWarn = (what: string) => (err: unknown) => {
     defaultLogger.warn(`could not ${what}`, { error: err });
   };

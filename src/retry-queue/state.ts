@@ -47,6 +47,15 @@ export type QueueItem = {
   updateFrom?: number;
   updateTo?: number;
   replaces?: string;
+  /**
+   * Kindle wait queue (S4, S6): set on a document sent to the bot as a file (EPUB, MOBI, PDF), queued at
+   * stage `upload` while the Kindle was unreachable. `epubPath` then holds the spooled file (named
+   * `fileName`, whatever its format), `remoteFolder` the Kindle folder it goes to, and `url` is only a
+   * label. Absent on fics and in files written before the feature: an older daemon ignores these fields.
+   */
+  kind?: "document";
+  remoteFolder?: string;
+  fileName?: string;
 };
 
 /** The whole persisted file. `version` exists so a later format change can recognize old files. */
@@ -95,7 +104,7 @@ const isFileName = (v: unknown): v is string => typeof v === "string" && v !== "
  * invalid update fields (feature 6); the item itself is always kept.
  */
 function sanitizeItem(item: QueueItem): QueueItem {
-  const { meta, updateFrom, updateTo, replaces, waitingForKindle, ...rest } = item;
+  const { meta, updateFrom, updateTo, replaces, waitingForKindle, kind, remoteFolder, fileName, ...rest } = item;
   let validMeta: FicMeta | undefined;
   if (meta !== undefined && isFicMeta(meta)) {
     const { remoteFile, ...metaRest } = meta;
@@ -108,6 +117,9 @@ function sanitizeItem(item: QueueItem): QueueItem {
     ...(isPositiveSafeInteger(updateTo) && { updateTo }),
     ...(isFileName(replaces) && { replaces }),
     ...(waitingForKindle === true && { waitingForKindle }),
+    ...(kind === "document" && { kind }),
+    ...(isNonEmptyString(remoteFolder) && { remoteFolder }),
+    ...(isFileName(fileName) && { fileName }),
   };
 }
 

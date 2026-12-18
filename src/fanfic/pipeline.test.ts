@@ -1960,3 +1960,142 @@ describe("update hooks and the replaced file (feature 6, T12: R5.8, R6.8, R6.10)
     });
   });
 });
+
+describe("queued documents (kindle-wait-queue S4–S6)", () => {
+  const FOLDER = "/mnt/us/documents/pdfs/";
+  const docItem = (overrides: Partial<QueueItem> = {}): QueueItem =>
+    queued({
+      id: "d-1",
+      url: "document:Libro.pdf",
+      epubPath: `${SPOOL}/d-1/Libro.pdf`,
+      title: "Libro.pdf",
+      kind: "document",
+      remoteFolder: FOLDER,
+      fileName: "Libro.pdf",
+      ...overrides,
+    });
+
+  it("queueDocument prepares the spool dir, fetches the file into it and enqueues an upload-stage document item", async () => {
+    const { pipeline, events, queue } = setup();
+    const fetch = vi.fn(async (dest: string) => {
+      events.push(`fetch ${dest}`);
+    });
+    await pipeline.queueDocument({ fileName: "Libro.pdf", folder: FOLDER, detail: "Host is down", fetch });
+    expect(events).toEqual(["prepare req-1", `fetch ${SPOOL}/req-1/Libro.pdf`]);
+    expect(queue.items()).toEqual([
+      expect.objectContaining({
+        id: "req-1",
+        stage: "upload",
+        epubPath: `${SPOOL}/req-1/Libro.pdf`,
+        title: "Libro.pdf",
+        kind: "document",
+        remoteFolder: FOLDER,
+        fileName: "Libro.pdf",
+        lastError: "Host is down",
+      }),
+    ]);
+  });
+
+  it("queueDocument cleans the spool and rejects when the fetch fails; nothing is queued", async () => {
+    const { pipeline, deps, queue } = setup();
+    await expect(
+      pipeline.queueDocument({
+        fileName: "Libro.pdf",
+        folder: FOLDER,
+        detail: "x",
+        fetch: async () => {
+          throw new Error("telegram down");
+        },
+      }),
+    ).rejects.toThrow("telegram down");
+    expect(deps.spool.discard).toHaveBeenCalledWith("req-1");
+    expect(queue.items()).toEqual([]);
+  });
+
+  it("retry with no same-name file → uploads to the document's folder, announces, removes, cleans the spool", async () => {
+    const item = docItem();
+    const exists = vi.fn(async () => false);
+    const { pipeline, notify, notices, queue, deps, events } = setup({ exists }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(exists).toHaveBeenCalledWith(`${FOLDER}Libro.pdf`, expect.objectContaining({ kindleHost: "192.168.1.50", port: 2222 }));
+    expect(deps.upload).toHaveBeenCalledWith(
+      `${SPOOL}/d-1/Libro.pdf`,
+      expect.objectContaining({ remotePath: FOLDER }),
+    );
+    expect(events.indexOf("upload /spool/d-1/Libro.pdf")).toBeGreaterThanOrEqual(0);
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("d-1");
+    expect(notices).toEqual(["Delivered “Libro.pdf” to your Kindle."]);
+    expect(deps.download).not.toHaveBeenCalled();
+    expect(deps.removeFromKindle).not.toHaveBeenCalled();
+  });
+
+  it("retry with a same-name file on the Kindle → NO overwrite, item stays queued, spool kept, no notice (T2b hook)", async () => {
+    const item = docItem();
+    const exists = vi.fn(async () => true);
+    const { pipeline, notify, notices, queue, deps } = setup({ exists }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(deps.upload).not.toHaveBeenCalled();
+    expect(queue.items()).toEqual([expect.objectContaining({ id: "d-1", kind: "document" })]);
+    expect(deps.spool.discard).not.toHaveBeenCalled();
+    expect(notices).toEqual([]);
+  });
+
+  it("retry: Kindle unreachable at the existence check → stays queued; at the end of the ladder the owner is told once", async () => {
+    const item = docItem({ attempts: 4 });
+    const exists = vi.fn().mockRejectedValue(UNREACHABLE);
+    const { pipeline, notify, notices, queue, deps } = setup({ exists }, { initial: [item], now: () => 30 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([expect.objectContaining({ id: "d-1", waitingForKindle: true, nextAttemptAt: 60 * MIN })]);
+    expect(notices).toEqual([messages.waitingForKindle("Libro.pdf", 30 * MIN)]);
+    expect(deps.spool.discard).not.toHaveBeenCalled();
+    // a second failure is silent
+    const waiting = queue.items()[0] as QueueItem;
+    await pipeline.processDue([waiting], notify);
+    expect(notices).toHaveLength(1);
+  });
+
+  it("retry: scp unreachable → stays queued, never given up", async () => {
+    const item = docItem({ attempts: 20, waitingForKindle: true });
+    const { pipeline, notify, notices, queue } = setup(
+      { exists: async () => false, upload: vi.fn().mockRejectedValue(UNREACHABLE) },
+      { initial: [item], now: () => 10 * 24 * 60 * MIN },
+    );
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toHaveLength(1);
+    expect(notices).toEqual([]);
+  });
+
+  it("retry: a permanent error (broken key) removes the item and cleans the spool", async () => {
+    const item = docItem();
+    const { pipeline, notify, queue, deps } = setup(
+      { exists: vi.fn().mockRejectedValue(BROKEN_KEY) },
+      { initial: [item], now: () => 1 * MIN },
+    );
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("d-1");
+  });
+
+  it("a document item without folder or name is removed, not uploaded as a fic", async () => {
+    const item = docItem();
+    delete item.remoteFolder;
+    const { pipeline, notify, queue, deps } = setup({ exists: async () => false }, { initial: [item], now: () => 1 * MIN });
+    await pipeline.processDue([item], notify);
+    expect(deps.upload).not.toHaveBeenCalled();
+    expect(queue.items()).toEqual([]);
+  });
+
+  it("a delivered document triggers no follow, no deliveredManually and no daily-check hook", async () => {
+    const item = docItem();
+    const onDelivered = vi.fn(async () => ({ kind: "none" as const }));
+    const deliveredManually = vi.fn();
+    const { pipeline, notify } = setup(
+      { exists: async () => false, follows: { onDelivered }, updates: { gaveUp: vi.fn(), deliveredManually } },
+      { initial: [item], now: () => 1 * MIN },
+    );
+    await pipeline.processDue([item], notify);
+    expect(onDelivered).not.toHaveBeenCalled();
+    expect(deliveredManually).not.toHaveBeenCalled();
+  });
+});

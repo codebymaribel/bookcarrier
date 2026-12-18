@@ -33,6 +33,10 @@ export const messages = {
   docSendFailed: (name: string, detail: string) =>
     `I couldn't send “${name}” to your Kindle (${detail}). ` +
     "Is it awake and on the Wi-Fi? Send me the file again when it is.",
+  /** Kindle wait queue, S4: the Kindle was unreachable; the document is kept and retried with no limit. */
+  queuedDocument: (name: string, detail: string) =>
+    `I couldn't reach your Kindle to send “${name}” (${detail}). ` +
+    "I'll keep it and retry until the Kindle is awake and on the Wi-Fi.",
   uploadConfig: kindle.uploadConfig,
   unexpected: shared.unexpected,
 } as const;

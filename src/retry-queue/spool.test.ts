@@ -92,3 +92,13 @@ describe("reconcile (R5.3)", () => {
     await expect(createSpool(spoolDir).reconcile([])).resolves.toEqual([]);
   });
 });
+
+describe("reconcile keeps queued documents (kindle-wait-queue S6)", () => {
+  it.each(["Libro.pdf", "Libro.mobi", "Libro.epub"])("keeps the directory of a queued %s", async (name) => {
+    const id = "0b6f2f0e-4c1a-4a53-9d3e-2f6d0f6a1b11";
+    const epubPath = await putEpub(id, name);
+    const removed = await createSpool(spoolDir).reconcile([{ id, epubPath }]);
+    expect(removed).toEqual([]);
+    expect(await readdir(join(spoolDir, id))).toEqual([name]);
+  });
+});

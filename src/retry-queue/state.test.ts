@@ -239,4 +239,45 @@ describe("update fields and remoteFile (feature 6, R5.8, R6.7, R6.8)", () => {
       expect(result.state.items[0]?.meta).toEqual(meta);
     }
   });
+
+  describe("queued documents (kindle-wait-queue S6)", () => {
+    const docItem = {
+      ...item("d1"),
+      url: "document:Libro.pdf",
+      epubPath: "/spool/d1/Libro.pdf",
+      title: "Libro.pdf",
+      kind: "document" as const,
+      remoteFolder: "/mnt/us/documents/pdfs/",
+      fileName: "Libro.pdf",
+    };
+
+    it("round-trips through write and read", async () => {
+      const store = createStateStore(path);
+      await store.write({ version: 1, items: [docItem] });
+      const result = await createStateStore(path).read();
+      expect(result.corruptBackup).toBeUndefined();
+      expect(result.state.items).toEqual([docItem]);
+      expect(JSON.parse(await readFile(path, "utf8")).version).toBe(1);
+    });
+
+    it("an old file without the fields loads as a plain item", async () => {
+      await writeFile(path, JSON.stringify({ version: 1, items: [item("1")] }));
+      expect((await createStateStore(path).read()).state.items).toEqual([item("1")]);
+    });
+
+    it.each([
+      ["kind", ["book", 5, null, ""]],
+      ["remoteFolder", ["", 5, null]],
+      ["fileName", ["", "a/b.pdf", 5, null]],
+    ] as const)("an invalid %s is dropped and the item kept, no backup", async (field, values) => {
+      for (const value of values) {
+        await writeFile(path, JSON.stringify({ version: 1, items: [{ ...docItem, [field]: value }, item("2")] }));
+        const result = await createStateStore(path).read();
+        expect(result.corruptBackup).toBeUndefined();
+        const { [field]: _dropped, ...expected } = docItem;
+        expect(result.state.items).toEqual([expected, item("2")]);
+      }
+      expect(await readdir(dir)).toEqual(["queue.json"]);
+    });
+  });
 });

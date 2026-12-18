@@ -59,6 +59,10 @@ export type EnqueueInput = {
   updateFrom?: number;
   updateTo?: number;
   replaces?: string;
+  /** Queued document (kindle-wait-queue S4): see {@link QueueItem}. */
+  kind?: "document";
+  remoteFolder?: string;
+  fileName?: string;
 };
 
 export type FailureOptions = {
@@ -155,6 +159,9 @@ export function createQueue(options: QueueOptions): Queue {
         ...(input.updateFrom !== undefined && { updateFrom: input.updateFrom }),
         ...(input.updateTo !== undefined && { updateTo: input.updateTo }),
         ...(input.replaces !== undefined && { replaces: input.replaces }),
+        ...(input.kind !== undefined && { kind: input.kind }),
+        ...(input.remoteFolder !== undefined && { remoteFolder: input.remoteFolder }),
+        ...(input.fileName !== undefined && { fileName: input.fileName }),
         attempts: 0,
         firstQueuedAt: at,
         nextAttemptAt: input.deferredUntil ?? at + (backoffFor(0, backoffMs) ?? 0),

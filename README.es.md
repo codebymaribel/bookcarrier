@@ -23,7 +23,7 @@ celular ──enviar archivo──▶ bot de Telegram ──▶ Bookcarrier ─�
 - **Revisa una vez por día si tus fics seguidos tienen capítulos nuevos** y te los manda solo, con un mensaje por fic actualizado (ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones)).
 - Tiene los comandos `/list`, `/drop` y `/status` para ver los fics seguidos y la cola de reintentos, dejar de seguir un fic y revisar el estado del demonio (ver [Comandos del bot](#comandos-del-bot)).
 - Te avisa en el chat si se entregó o qué falló exactamente.
-- Si el fallo es transitorio (AO3 caído o limitando pedidos, el WiFi de la Kindle dormido), **guarda el pedido en una cola persistente y lo reintenta por su cuenta** durante hasta 30 minutos; si para entonces AO3 sigue limitando pedidos (`429`), guarda el pedido y lo vuelve a intentar cada 2 horas durante hasta 24 horas. Un fic que ya se descargó y solo le falta llegar a la Kindle nunca se abandona: pasados esos 30 minutos se reintenta cada 30 minutos hasta que se entregue (ver [Cola de reintentos](#cola-de-reintentos)). Los documentos **no** se reintentan: si la Kindle no responde, volvés a mandar el archivo.
+- Si el fallo es transitorio (AO3 caído o limitando pedidos, el WiFi de la Kindle dormido), **guarda el pedido en una cola persistente y lo reintenta por su cuenta** durante hasta 30 minutos; si para entonces AO3 sigue limitando pedidos (`429`), guarda el pedido y lo vuelve a intentar cada 2 horas durante hasta 24 horas. Un fic que ya se descargó y solo le falta llegar a la Kindle nunca se abandona: pasados esos 30 minutos se reintenta cada 30 minutos hasta que se entregue (ver [Cola de reintentos](#cola-de-reintentos)). Un documento que mandás como archivo recibe el mismo trato: si la Kindle no responde, se guarda y se reintenta hasta que llegue.
 
 - Corre 24/7 en el host que elijas: un LaunchAgent de macOS con panel de control e ítem en la barra de menú, o un TV box Android con Termux; arranca solo y vuelve si se cae (ver [Ejecutalo 24/7: elegí un host](#4-ejecutalo-247-elegí-un-host)).
 - Solo le responde a **vos**: los mensajes de cualquier otra cuenta de Telegram se ignoran sin responder.
@@ -163,7 +163,9 @@ Para un documento (EPUB, MOBI, PDF, como archivo; el texto que lo acompaña se i
 | → tocás **Replace** | Se descarga el archivo y se sobrescribe, y después `Delivered “Libro.epub” to your Kindle.` |
 | → tocás **Cancel** | `OK, I left “Libro.epub” as it was. Nothing was sent.` |
 | → tocás un botón después de 10 minutos, o después de reiniciar el demonio | `That request is no longer pending. Send me the file again.` |
-| Un archivo, pero la Kindle está apagada o dormida | `I couldn't send “Libro.epub” to your Kindle (…). Is it awake and on the Wi-Fi? Send me the file again when it is.` **No** se encola. |
+| Un archivo, pero la Kindle está apagada o dormida (no responde) | `I couldn't reach your Kindle to send “Libro.epub” (…). I'll keep it and retry until the Kindle is awake and on the Wi-Fi.` El archivo se guarda en el spool y se encola (ver [Cuando la Kindle no responde](#cuando-la-kindle-no-responde)). |
+| (más tarde) un archivo en cola llega a la Kindle | `Delivered “Libro.epub” to your Kindle.` |
+| Un archivo, y la Kindle falla por una causa permanente (p. ej. falta la llave SSH) | El mensaje de configuración, como antes. No se encola nada. |
 | Un archivo, pero falla la descarga desde Telegram | `I couldn't get that file from Telegram: …` |
 | Un archivo, pero la llave SSH o `ssh`/`scp` están mal configurados | Un error de configuración que nombra el problema. |
 
@@ -244,6 +246,8 @@ Cuando un fic ya se descargó (su EPUB está en el spool) y solo la Kindle no re
 - Cuando entra en la frecuencia de 30 minutos recibís **un** mensaje: `I still can't reach your Kindle, so “Título” hasn't been sent yet. Please check that it's on, awake and on the Wi-Fi. I'll try again in about 30 minutes and keep trying until it gets there.` Los intentos fallidos siguientes son silenciosos; la entrega se avisa como siempre.
 - `/drop` solo deja de seguir y no toca la cola, así que no hay forma manual de sacar un pedido que está esperando; sale de la cola cuando se entrega.
 
+Los **documentos** (EPUB, MOBI o PDF mandados como archivo) siguen las mismas reglas. Cuando la Kindle no responde, en la verificación de existencia o en la copia, el archivo se descarga de Telegram al spool, se encola con su carpeta y su nombre, y recibís `I couldn't reach your Kindle to send “Libro.epub” (…). I'll keep it and retry until the Kindle is awake and on the Wi-Fi.` Después se reintenta con el mismo calendario y el mismo aviso único, y llega `Delivered “Libro.epub” to your Kindle.` cuando se entrega; luego se borra la copia del spool. Antes de copiar, el reintento revisa si en la carpeta de la Kindle ya hay un archivo con ese nombre: si lo hay, **nunca se sobrescribe**; el documento se queda en la cola (una versión posterior te va a preguntar Replace / Keep). Un error permanente (como una llave SSH que falta) se informa igual y no se encola nada. `/list` y `/status` muestran un documento en cola por el nombre del archivo.
+
 ## Cómo funciona
 
 1. `ownerOnly` descarta todo update que no sea del dueño, sin responder.
@@ -260,7 +264,7 @@ Para un documento:
 2. `validateDocument` acepta el archivo solo si su extensión es una clave de `documentFolders` y Telegram declara que pesa como mucho 20 MB, y `sanitizeFileName` arma el nombre que va a tener en la Kindle.
 3. `existsOnKindle` ejecuta `ssh … test -e '<carpeta><nombre>'`, con la ruta entre comillas simples para que el shell de la Kindle nunca interprete ningún carácter del nombre. Salida `0` significa que existe, `1` que no; cualquier otra cosa significa que la Kindle no responde, y no se descarga nada.
 4. Si existe, el bot pregunta con los botones **Replace** / **Cancel** y vuelve enseguida. Solo se guardan el `file_id` de Telegram, el nombre y la carpeta, en memoria, durante 10 minutos.
-5. Para entregarlo, el archivo se descarga de Telegram (`getFile` + `fetch`) en una carpeta temporal propia (nunca el spool), se envía con `uploadToKindle` a su carpeta y la carpeta temporal se borra pase lo que pase. Los documentos nunca entran en la cola de reintentos, y el token del bot nunca aparece en el log ni en un mensaje.
+5. Para entregarlo, el archivo se descarga de Telegram (`getFile` + `fetch`) en una carpeta temporal propia (nunca el spool), se envía con `uploadToKindle` a su carpeta y la carpeta temporal se borra pase lo que pase. Si la Kindle no responde, el archivo pasa al spool y a la cola de reintentos (ver [Cuando la Kindle no responde](#cuando-la-kindle-no-responde)). El token del bot nunca aparece en el log ni en un mensaje.
 
 Algunas decisiones deliberadas:
 
@@ -360,7 +364,7 @@ El proyecto se construye primero con especificaciones. Cada feature tiene su car
 - Un pedido que todavía está en su primer intento cuando el demonio se detiene se pierde; solo los pedidos que ya están en la cola sobreviven a un reinicio.
 - Los títulos con acentos los pierden en el nombre del archivo y en el mensaje de confirmación (`Corazón` → `Coraz_n`), porque FanFicFare sanitiza los nombres de archivo.
 - Solo se soportan works individuales de AO3 (no series ni colecciones).
-- Los documentos enviados como archivo tienen un límite de 20 MB (el límite de descarga de la Bot API) y no se reintentan: si la Kindle no responde, hay que volver a mandar el archivo.
+- Los documentos enviados como archivo tienen un límite de 20 MB (el límite de descarga de la Bot API) y, igual que los fics, esperan en la cola (sin límite) cuando la Kindle no responde. Un documento en cola nunca sobrescribe un archivo del mismo nombre en la Kindle; se queda en la cola.
 - Un documento se valida solo por su extensión; no se revisa su contenido.
 - El demonio no escribe archivos de log: el host captura su salida, y el proyecto no la rota. En macOS el único archivo de log nunca se rota; en Termux se aplica la rotación por defecto de `svlogd`.
 
