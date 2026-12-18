@@ -417,3 +417,46 @@ describe("document flow — Kindle unreachable → spooled and queued (kindle-wa
     expect(queueDocument).not.toHaveBeenCalled();
   });
 });
+
+describe("document flow — Kindle unreachable AFTER Replace → queued with the overwrite approved (kindle-wait-queue S4)", () => {
+  it("the Replace copy failing with an unreachable Kindle queues the document with overwrite: true and the queued reply", async () => {
+    const inputs: { fileName: string; folder: string; overwrite?: boolean }[] = [];
+    const queueDocument = vi.fn(async (input: { fileName: string; folder: string; overwrite?: boolean; fetch: (d: string) => Promise<void> }) => {
+      inputs.push({ fileName: input.fileName, folder: input.folder, ...(input.overwrite !== undefined && { overwrite: input.overwrite }) });
+      await input.fetch(`/spool/q1/${input.fileName}`);
+    });
+    const upload = vi.fn().mockRejectedValue(UNREACHABLE);
+    const { flow, io, events } = setup({ queueDocument, upload }, { existing: [`${PDFS}a.pdf`] });
+    await flow.onDocument(doc("a.pdf"), io);
+    await flow.onDecision("id1", "replace", io);
+    expect(inputs).toEqual([{ fileName: "a.pdf", folder: PDFS, overwrite: true }]);
+    expect(events).toContain(
+      `reply I couldn't reach your Kindle to send “a.pdf” (${UNREACHABLE.message}). I'll keep it and retry until the Kindle is awake and on the Wi-Fi.`,
+    );
+    expect(events).not.toContain(`reply ${messages.docSendFailed("a.pdf", UNREACHABLE.message)}`);
+  });
+
+  it("the direct (not-existing) case does not claim an overwrite", async () => {
+    const inputs: { overwrite?: boolean }[] = [];
+    const queueDocument = vi.fn(async (input: { overwrite?: boolean; fetch: (d: string) => Promise<void> }) => {
+      inputs.push({ ...(input.overwrite !== undefined && { overwrite: input.overwrite }) });
+      await input.fetch("/spool/q1/a.pdf");
+    });
+    const { flow, io } = setup({ queueDocument, upload: vi.fn().mockRejectedValue(UNREACHABLE) });
+    await flow.onDocument(doc("a.pdf"), io);
+    expect(inputs).toEqual([{}]);
+  });
+
+  it("Replace with a reachable Kindle still delivers and never queues; without a queue the failure is reported as before", async () => {
+    const queueDocument = vi.fn();
+    const ok = setup({ queueDocument }, { existing: [`${PDFS}a.pdf`] });
+    await ok.flow.onDocument(doc("a.pdf"), ok.io);
+    await ok.flow.onDecision("id1", "replace", ok.io);
+    expect(queueDocument).not.toHaveBeenCalled();
+    expect(ok.events).toContain(`reply ${messages.docDelivered("a.pdf")}`);
+    const bad = setup({ upload: vi.fn().mockRejectedValue(UNREACHABLE) }, { existing: [`${PDFS}a.pdf`] });
+    await bad.flow.onDocument(doc("a.pdf"), bad.io);
+    await bad.flow.onDecision("id1", "replace", bad.io);
+    expect(bad.events).toContain(`reply ${messages.docSendFailed("a.pdf", UNREACHABLE.message)}`);
+  });
+});

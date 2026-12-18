@@ -1,4 +1,6 @@
-import { basename, join } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, extname, join } from "node:path";
 import type { Logger, ResolvedConfig } from "../shared/index.js";
 import { failureMessage, messages } from "./messages.js";
 import type { Queue, QueueItem, Spool } from "../retry-queue/index.js";
@@ -6,10 +8,15 @@ import {
   removeFromKindle as defaultRemoveFromKindle,
   UploadFailedError,
   existsOnKindle,
+  fetchFromKindle as defaultFetchFromKindle,
   type UploadOptions,
   type uploadToKindle,
 } from "../kindle/index.js";
-import { messages as documentMessages } from "../documents/index.js";
+import {
+  type CopyComparison,
+  inspectFile as defaultInspectFile,
+  messages as documentMessages,
+} from "../documents/index.js";
 import type { Follows } from "../follows/index.js";
 import { extractWorkLink } from "./ao3-link.js";
 import { DownloadFailedError, type DownloadResult, type downloadEpub } from "./downloader.js";
@@ -41,12 +48,16 @@ export type PipelineDeps = {
   spool: Pick<Spool, "prepare" | "discard">;
   queue: Pick<
     Queue,
-    "enqueue" | "promoteToUpload" | "recordFailure" | "remove" | "cooldownUntil" | "items"
+    "enqueue" | "promoteToUpload" | "recordFailure" | "remove" | "cooldownUntil" | "items" | "markAwaitingDecision" | "approveOverwrite"
   >;
   newId: () => string;
   logger: Logger;
   /** Kindle wait queue: the existence check a queued document makes before copying. Defaults to the real `ssh test -e`. */
   exists?: typeof existsOnKindle;
+  /** Kindle wait queue (S5): copies the same-name file on the Kindle back, to compare it. Defaults to the real `ssh … cat`. */
+  fetchFromKindle?: typeof defaultFetchFromKindle;
+  /** Kindle wait queue (S5): size, date and AO3 chapters of a local file. Defaults to the real reader. */
+  inspect?: typeof defaultInspectFile;
   /** Clock for the cooldown message; defaults to `Date.now`. */
   now?: () => number;
   /** Feature 5: decides, after each delivery, whether to offer Follow (R3.1, R6). */
@@ -68,7 +79,11 @@ export type PipelineDeps = {
  * The button a delivery message carries, as the pipeline sees it (no Telegram types here): offer
  * Follow, offer Unfollow, or nothing. `src/telegram/` translates it into an inline keyboard.
  */
-export type DeliveryAction = { action: "follow" | "unfollow"; workId: string } | undefined;
+export type DeliveryAction =
+  | { action: "follow" | "unfollow"; workId: string }
+  /** Kindle wait queue (S5): the Replace / Keep buttons of a queued document's question, bound to the queue item. */
+  | { action: "overwrite"; itemId: string }
+  | undefined;
 
 /** Sends one text to the owner, optionally with a delivery action; failures are the caller's to swallow. */
 export type Send = (text: string, action?: DeliveryAction) => Promise<unknown>;
@@ -127,8 +142,17 @@ export type Pipeline = {
     fileName: string;
     folder: string;
     detail: string;
+    /** The owner already pressed Replace (S4): the retry copies over a same-name file without asking. */
+    overwrite?: boolean;
     fetch: (destPath: string) => Promise<void>;
   }): Promise<void>;
+  /**
+   * Kindle wait queue (S5): the owner's answer to the Replace / Keep question of a queued document,
+   * identified by its queue item id (so the buttons survive a restart). Runs inside the same chain as
+   * every delivery. Replace copies it over and removes the item; Keep removes the item and its spool
+   * file; an id that is no longer a queued document gets the expired-question reply. Never throws.
+   */
+  answerQueuedDocument(id: string, action: "replace" | "keep", reply: Send): Promise<void>;
   /** R8.3: removes every queue item for this work and its spool files; resolves how many. Never touches the Kindle. */
   discardQueued(ref: FicRef): Promise<number>;
 };
@@ -192,6 +216,8 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
   const fetchMeta = deps.fetchMeta ?? defaultFetchFicMeta;
   const removeFromKindle = deps.removeFromKindle ?? defaultRemoveFromKindle;
   const exists = deps.exists ?? existsOnKindle;
+  const fetchFromKindle = deps.fetchFromKindle ?? defaultFetchFromKindle;
+  const inspect = deps.inspect ?? defaultInspectFile;
 
   const uploadOptions: UploadOptions = {
     sshKeyPath: config.sshKeyPath,
@@ -254,6 +280,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         kind: "document",
         remoteFolder: input.folder,
         fileName: input.fileName,
+        ...(input.overwrite === true && { overwrite: true as const }),
         error: input.detail,
       });
       logger.info("document enqueued", { id, fileName: input.fileName });
@@ -263,26 +290,109 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     }
   };
 
-  /**
-   * A queued document's retry (S4): copies the spooled file into its Kindle folder, unless a file of
-   * that name is already there. Never touches AO3, the follows or the daily check.
-   */
-  const deliverDocument = async (item: QueueItem, notify: Send): Promise<void> => {
+  /** The folder, name and file of a queued document; a damaged item is an error (removed as permanent). */
+  const documentParts = (item: QueueItem): { epubPath: string; remoteFolder: string; fileName: string } => {
     const { epubPath, remoteFolder, fileName } = item;
     if (epubPath === undefined || remoteFolder === undefined || fileName === undefined) {
       throw new Error(`queue item ${item.id} is a document without its file, folder or name`);
     }
-    if (await exists(`${remoteFolder}${fileName}`, uploadOptions)) {
-      // TODO(kindle-wait-queue T2b, S5): ask the owner Replace / Keep here and keep the item until
-      // answered. Until then a same-name file is never overwritten: the item just stays queued.
-      throw new DocumentAlreadyOnKindle(fileName);
-    }
+    return { epubPath, remoteFolder, fileName };
+  };
+
+  /** Copies the spooled document into its folder, then removes the item and its spool file and says so. */
+  const copyDocument = async (item: QueueItem, notify: Send): Promise<void> => {
+    const { epubPath, remoteFolder, fileName } = documentParts(item);
     await deps.upload(epubPath, { ...uploadOptions, remotePath: remoteFolder });
     logger.info("document delivered on retry", { id: item.id, fileName });
     await queue.remove(item.id);
     await discard(item.id);
     await safely(notify, documentMessages.docDelivered(fileName));
   };
+
+  /**
+   * S5: what the question says about the two copies, or `undefined` when either cannot be read. The
+   * Kindle copy is copied back into a temp dir (never the spool) that is always removed; two AO3
+   * FanFicFare EPUBs are compared by chapters, anything else by size and date.
+   */
+  const compareCopies = async (item: QueueItem): Promise<CopyComparison | undefined> => {
+    const { epubPath, remoteFolder, fileName } = documentParts(item);
+    let dir: string | undefined;
+    try {
+      dir = await mkdtemp(join(tmpdir(), "bookcarrier-compare-"));
+      const queuedInfo = await inspect(epubPath);
+      const local = join(dir, `kindle-copy${extname(fileName)}`);
+      const { modifiedAt } = await fetchFromKindle(`${remoteFolder}${fileName}`, local, uploadOptions);
+      const kindleInfo = await inspect(local);
+      if (queuedInfo.ao3Chapters !== undefined && kindleInfo.ao3Chapters !== undefined) {
+        return { kind: "chapters", queued: queuedInfo.ao3Chapters, kindle: kindleInfo.ao3Chapters };
+      }
+      return {
+        kind: "files",
+        queued: { sizeBytes: queuedInfo.sizeBytes, at: item.firstQueuedAt },
+        kindle: { sizeBytes: kindleInfo.sizeBytes, at: modifiedAt },
+      };
+    } catch (err) {
+      logger.warn("could not compare the queued document with the one on the Kindle", { id: item.id, error: err });
+      return undefined;
+    } finally {
+      if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  };
+
+  /**
+   * A queued document's retry (S4, S5): copies the spooled file into its Kindle folder. When a file of
+   * that name is already there (and the owner has not approved overwriting) it is never overwritten:
+   * the owner is asked Replace / Keep ONCE, and the item is paused (`awaitingDecision`) until the answer.
+   */
+  const deliverDocument = async (item: QueueItem, notify: Send): Promise<void> => {
+    const { remoteFolder, fileName } = documentParts(item);
+    if (item.overwrite !== true && (await exists(`${remoteFolder}${fileName}`, uploadOptions))) {
+      const question = documentMessages.alreadyExistsQueued(fileName, await compareCopies(item));
+      try {
+        await notify(question, { action: "overwrite", itemId: item.id });
+      } catch (err) {
+        logger.warn("could not send the overwrite question", { id: item.id, error: err });
+        throw new QuestionNotSent(fileName);
+      }
+      // Sent first, paused after: a crash in between asks again after a restart instead of never.
+      await queue.markAwaitingDecision(item.id).catch((err: unknown) => {
+        logger.error("could not pause the queued document after asking", { id: item.id, error: err });
+      });
+      logger.info("queued document already on the Kindle; asked the owner", { id: item.id, fileName });
+      return;
+    }
+    await copyDocument(item, notify);
+  };
+
+  const answerQueuedDocument: Pipeline["answerQueuedDocument"] = (id, action, reply) =>
+    exclusive(async () => {
+      const item = queue.items().find((i) => i.id === id && i.kind === "document");
+      if (item === undefined) {
+        logger.info("answer for a queued document that is no longer queued", { id, action });
+        await safely(reply, documentMessages.confirmationExpired);
+        return;
+      }
+      logger.info("queued document answer", { id, action, fileName: item.fileName });
+      if (action === "keep") {
+        // Outside the Replace catch: a failed Keep must never record an overwrite (review R3-001).
+        await queue.remove(id);
+        await discard(id);
+        await safely(reply, documentMessages.queuedKept(item.fileName ?? item.title ?? id));
+        return;
+      }
+      try {
+        await copyDocument(item, reply);
+      } catch (err) {
+        // Replace: the owner approved, so a retry must not ask again whatever made the copy fail.
+        await queue.approveOverwrite(id).catch((approveErr: unknown) => {
+          logger.error("could not keep the approved overwrite", { id, error: approveErr });
+        });
+        await failedRetry(item, err, reply);
+      }
+    }).catch(async (err: unknown) => {
+      logger.error("could not answer a queued document", { id, error: err });
+      await safely(reply, documentMessages.unexpected);
+    });
 
   /** Runs an `updates` hook; a failure is logged and never changes the delivery or the queue. */
   const hook = (workId: string, call: (updates: NonNullable<PipelineDeps["updates"]>) => void): void => {
@@ -497,8 +607,73 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     hook(workId, (u) => u.gaveUp({ workId, chapters: updateTo }));
   };
 
+  /**
+   * What a failed attempt on `current` does (retry or a Replace answer): a permanent failure removes
+   * the item and says so; a transient one is recorded and rescheduled, with the one-time notices.
+   */
+  const failedRetry = async (current: QueueItem, err: unknown, notify: Send): Promise<void> => {
+    if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId: workIdOf(current.url) });
+    else logger.warn("retry failed", { id: current.id, error: err, stderr: stderrOf(err) });
+    if (
+      !(err instanceof RateLimitStillOn) &&
+      !(err instanceof QuestionNotSent) &&
+      classifyFailure(err) === "permanent"
+    ) {
+      await queue.remove(current.id);
+      await discard(current.id);
+      await safely(notify, failureMessage(err, current.title));
+      gaveUpHook(current);
+      return;
+    }
+    const name = current.title ?? current.url;
+    const rateLimited = err instanceof RateLimitStillOn || isRateLimited(err);
+    if (rateLimited && !(err instanceof RateLimitStillOn)) {
+      lastRateLimit = { at: now(), error: errorText(err) };
+    }
+    const outcome = await queue.recordFailure(current.id, errorText(err), { rateLimited });
+    if (err instanceof QuestionNotSent) {
+      // Not an unreachable Kindle: no "check your Kindle" notice. Kept queued, asked again next time.
+      logger.warn("queued document already on the Kindle; could not ask the owner", { id: current.id, fileName: err.fileName });
+      return;
+    }
+    if (outcome.deferred) {
+      // S1, S5: the window ran out under AO3's rate limit; kept (with its spool) for later.
+      logger.warn("deferred by the AO3 rate limit", {
+        id: current.id,
+        nextAttemptAt: outcome.item.nextAttemptAt,
+      });
+      await safely(
+        notify,
+        messages.deferred(name, outcome.item.nextAttemptAt - now(), deferredLimitHours),
+      );
+      return;
+    }
+    if (outcome.waitingForKindle) {
+      // kindle-wait-queue S1–S3: the book is in hand, only the Kindle is missing; told once, kept.
+      logger.warn("waiting for the Kindle", { id: current.id, nextAttemptAt: outcome.item.nextAttemptAt });
+      await safely(notify, messages.waitingForKindle(name, outcome.item.nextAttemptAt - now()));
+      return;
+    }
+    if (!outcome.giveUp) return;
+    logger.warn("gave up", { id: current.id, lastError: outcome.item.lastError });
+    await discard(current.id);
+    await safely(
+      notify,
+      outcome.item.deferred === true
+        ? messages.gaveUpDeferred(name, outcome.item.lastError, deferredLimitHours)
+        : messages.gaveUp(name, outcome.item.lastError, windowMinutes),
+    );
+    gaveUpHook(current);
+  };
+
   /** One retry of one item; every outcome ends with the item updated or removed. */
   const retry = async (item: QueueItem, notify: Send): Promise<void> => {
+    // The snapshot may be stale (answered or removed since it was taken); a paused item is never retried (S5).
+    const live = queue.items().find((i) => i.id === item.id);
+    if (live === undefined || live.awaitingDecision === true) {
+      logger.info("not retrying: the item is gone or waiting for the owner's answer", { id: item.id });
+      return;
+    }
     let current = item;
     const cooling =
       lastRateLimit !== undefined &&
@@ -532,58 +707,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         hook(workId, (u) => u.deliveredManually(workId));
       }
     } catch (err) {
-      if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId: workIdOf(current.url) });
-      else logger.warn("retry failed", { id: current.id, error: err, stderr: stderrOf(err) });
-      if (
-        !(err instanceof RateLimitStillOn) &&
-        !(err instanceof DocumentAlreadyOnKindle) &&
-        classifyFailure(err) === "permanent"
-      ) {
-        await queue.remove(current.id);
-        await discard(current.id);
-        await safely(notify, failureMessage(err, current.title));
-        gaveUpHook(current);
-        return;
-      }
-      const name = current.title ?? current.url;
-      const rateLimited = err instanceof RateLimitStillOn || isRateLimited(err);
-      if (rateLimited && !(err instanceof RateLimitStillOn)) {
-        lastRateLimit = { at: now(), error: errorText(err) };
-      }
-      const outcome = await queue.recordFailure(current.id, errorText(err), { rateLimited });
-      if (err instanceof DocumentAlreadyOnKindle) {
-        // Not an unreachable Kindle: no "check your Kindle" notice. Kept queued until T2b asks the owner.
-        logger.warn("queued document already on the Kindle; not overwriting", { id: current.id, fileName: err.fileName });
-        return;
-      }
-      if (outcome.deferred) {
-        // S1, S5: the window ran out under AO3's rate limit; kept (with its spool) for later.
-        logger.warn("deferred by the AO3 rate limit", {
-          id: current.id,
-          nextAttemptAt: outcome.item.nextAttemptAt,
-        });
-        await safely(
-          notify,
-          messages.deferred(name, outcome.item.nextAttemptAt - now(), deferredLimitHours),
-        );
-        return;
-      }
-      if (outcome.waitingForKindle) {
-        // kindle-wait-queue S1–S3: the book is in hand, only the Kindle is missing; told once, kept.
-        logger.warn("waiting for the Kindle", { id: current.id, nextAttemptAt: outcome.item.nextAttemptAt });
-        await safely(notify, messages.waitingForKindle(name, outcome.item.nextAttemptAt - now()));
-        return;
-      }
-      if (!outcome.giveUp) return;
-      logger.warn("gave up", { id: current.id, lastError: outcome.item.lastError });
-      await discard(current.id);
-      await safely(
-        notify,
-        outcome.item.deferred === true
-          ? messages.gaveUpDeferred(name, outcome.item.lastError, deferredLimitHours)
-          : messages.gaveUp(name, outcome.item.lastError, windowMinutes),
-      );
-      gaveUpHook(current);
+      await failedRetry(current, err, notify);
     }
   };
 
@@ -622,7 +746,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
       return matching.length;
     });
 
-  return { handle, processDue, checkMeta, discardQueued, deliverUpdate, queueDocument };
+  return { handle, processDue, checkMeta, discardQueued, deliverUpdate, queueDocument, answerQueuedDocument };
 }
 
 /** What `deliver` reports back; `handle` ignores it, `deliverUpdate` returns it. */
@@ -634,9 +758,9 @@ type DeliverOutcome =
 /** A deferred download skipped because AO3 answered 429 since it became due; carries that error. */
 class RateLimitStillOn extends Error {}
 
-/** A queued document whose name already exists in its Kindle folder: it is not overwritten (T2b will ask). */
-class DocumentAlreadyOnKindle extends Error {
+/** The Replace / Keep question of a queued document could not be sent: the item is not paused and is retried later. */
+class QuestionNotSent extends Error {
   constructor(readonly fileName: string) {
-    super(`“${fileName}” is already on the Kindle`);
+    super(`could not ask whether to replace “${fileName}” on the Kindle`);
   }
 }

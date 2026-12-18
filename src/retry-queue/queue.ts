@@ -63,6 +63,8 @@ export type EnqueueInput = {
   kind?: "document";
   remoteFolder?: string;
   fileName?: string;
+  /** The owner already approved overwriting a same-name file (S4): see {@link QueueItem}. */
+  overwrite?: true;
 };
 
 export type FailureOptions = {
@@ -89,6 +91,10 @@ export type Queue = {
   promoteToUpload(id: string, epubPath: string, title: string, meta?: FicMeta): Promise<QueueItem>;
   recordFailure(id: string, error: string, options?: FailureOptions): Promise<FailureOutcome>;
   remove(id: string): Promise<void>;
+  /** S5: the owner was asked Replace / Keep; the scheduler skips the item until it is answered or removed. No-op for an unknown id. */
+  markAwaitingDecision(id: string): Promise<void>;
+  /** S4, S5: the owner approved overwriting: sets `overwrite` and clears `awaitingDecision`. No-op for an unknown id. */
+  approveOverwrite(id: string): Promise<void>;
   /** While any item is deferred (AO3 cooling down): the earliest deferred next attempt (S6). */
   cooldownUntil(): number | undefined;
 };
@@ -162,6 +168,7 @@ export function createQueue(options: QueueOptions): Queue {
         ...(input.kind !== undefined && { kind: input.kind }),
         ...(input.remoteFolder !== undefined && { remoteFolder: input.remoteFolder }),
         ...(input.fileName !== undefined && { fileName: input.fileName }),
+        ...(input.overwrite === true && { overwrite: true as const }),
         attempts: 0,
         firstQueuedAt: at,
         nextAttemptAt: input.deferredUntil ?? at + (backoffFor(0, backoffMs) ?? 0),
@@ -242,6 +249,21 @@ export function createQueue(options: QueueOptions): Queue {
     async remove(id) {
       if (!items.some((i) => i.id === id)) return;
       items = items.filter((i) => i.id !== id);
+      await commit();
+    },
+
+    async markAwaitingDecision(id) {
+      const current = items.find((i) => i.id === id);
+      if (current === undefined) return;
+      replace({ ...current, awaitingDecision: true });
+      await commit();
+    },
+
+    async approveOverwrite(id) {
+      const current = items.find((i) => i.id === id);
+      if (current === undefined) return;
+      const { awaitingDecision: _answered, ...rest } = current;
+      replace({ ...rest, overwrite: true });
       await commit();
     },
 

@@ -3,6 +3,7 @@
  * Code outside `src/kindle/` imports only from here.
  */
 export { messages } from "./messages.js";
+export { fetchFromKindle } from "./fetch.js";
 export {
   existsOnKindle,
   removeFromKindle,

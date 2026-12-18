@@ -588,3 +588,58 @@ describe("queued documents (kindle-wait-queue S4, S6)", () => {
     expect(item).not.toHaveProperty("fileName");
   });
 });
+
+describe("awaiting an answer and an approved overwrite (kindle-wait-queue S5, S4)", () => {
+  const docInput = {
+    url: "document:Libro.pdf",
+    stage: "upload" as const,
+    epubPath: "/spool/id-1/Libro.pdf",
+    title: "Libro.pdf",
+    kind: "document" as const,
+    remoteFolder: "/mnt/us/documents/pdfs/",
+    fileName: "Libro.pdf",
+    error: "Host is down",
+  };
+
+  it("enqueue stores an approved overwrite", async () => {
+    const { queue, writes } = setup();
+    const item = await queue.enqueue({ ...docInput, overwrite: true });
+    expect(item.overwrite).toBe(true);
+    expect(writes.at(-1)?.items[0]).toMatchObject({ overwrite: true });
+  });
+
+  it("markAwaitingDecision persists the flag, notifies and keeps everything else", async () => {
+    const { queue, writes, onChange } = setup();
+    const before = await queue.enqueue(docInput);
+    onChange.mockClear();
+    await queue.markAwaitingDecision("id-1");
+    expect(queue.items()).toEqual([{ ...before, awaitingDecision: true }]);
+    expect(writes.at(-1)?.items).toEqual([{ ...before, awaitingDecision: true }]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("approveOverwrite sets overwrite and clears awaitingDecision", async () => {
+    const { queue, writes } = setup();
+    await queue.enqueue(docInput);
+    await queue.markAwaitingDecision("id-1");
+    await queue.approveOverwrite("id-1");
+    const [item] = queue.items();
+    expect(item).toMatchObject({ overwrite: true });
+    expect(item).not.toHaveProperty("awaitingDecision");
+    expect(writes.at(-1)?.items[0]).not.toHaveProperty("awaitingDecision");
+  });
+
+  it("an unknown id is a no-op (the item may have been answered or dropped meanwhile)", async () => {
+    const { queue, writes } = setup();
+    await queue.markAwaitingDecision("nope");
+    await queue.approveOverwrite("nope");
+    expect(writes).toEqual([]);
+  });
+
+  it("a plain item carries neither field", async () => {
+    const { queue } = setup();
+    const item = await queue.enqueue({ url: "u", stage: "download", error: "x" });
+    expect(item).not.toHaveProperty("awaitingDecision");
+    expect(item).not.toHaveProperty("overwrite");
+  });
+});

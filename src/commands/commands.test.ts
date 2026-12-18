@@ -103,6 +103,25 @@ describe("list() (R3, criteria 2–4)", () => {
     expect(commands.status()).toContain("1");
   });
 
+  it("a queued document waiting for the owner's answer says so (kindle-wait-queue S5)", () => {
+    const { commands } = setup({
+      items: [
+        item(1, {
+          url: "document:Libro.pdf",
+          stage: "upload",
+          title: "Libro.pdf",
+          kind: "document",
+          remoteFolder: "/mnt/us/documents/pdfs/",
+          fileName: "Libro.pdf",
+          awaitingDecision: true,
+        }),
+      ],
+    });
+    const [text] = commands.list();
+    expect(text).toContain("• Libro.pdf — waiting for your answer: Replace or keep the copy on the Kindle");
+    expect(text).not.toContain("next try");
+  });
+
   it("empty sections say so instead of being omitted (criterion 3)", () => {
     const { commands } = setup();
     expect(commands.list()).toEqual([

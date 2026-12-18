@@ -103,3 +103,49 @@ describe("document messages re-exposed from other contexts", () => {
     );
   });
 });
+
+describe("queued document found on the Kindle at delivery (kindle-wait-queue S5)", () => {
+  const day = (month: number, d: number) => new Date(2026, month, d, 12).getTime();
+
+  it("with AO3 chapter counts it states both counts", () => {
+    expect(messages.alreadyExistsQueued("Fic.epub", { kind: "chapters", queued: 14, kindle: 12 })).toBe(
+      "“Fic.epub” is already on your Kindle. Queued copy: 14 chapters. On the Kindle: 12 chapters. Replace it?",
+    );
+    expect(messages.alreadyExistsQueued("Fic.epub", { kind: "chapters", queued: 1, kindle: 1 })).toBe(
+      "“Fic.epub” is already on your Kindle. Queued copy: 1 chapter. On the Kindle: 1 chapter. Replace it?",
+    );
+  });
+
+  it("otherwise it states size and date of each", () => {
+    expect(
+      messages.alreadyExistsQueued("Libro.pdf", {
+        kind: "files",
+        queued: { sizeBytes: 1.2 * 1024 * 1024, at: day(11, 15) },
+        kindle: { sizeBytes: 1.1 * 1024 * 1024, at: day(11, 10) },
+      }),
+    ).toBe(
+      "“Libro.pdf” is already on your Kindle. Queued copy: 1.2 MB, received 15 Dec. On the Kindle: 1.1 MB, 10 Dec. Replace it?",
+    );
+  });
+
+  it("small sizes in KB, and a Kindle copy without a known date states only its size", () => {
+    expect(
+      messages.alreadyExistsQueued("a.pdf", {
+        kind: "files",
+        queued: { sizeBytes: 300 * 1024, at: day(0, 2) },
+        kindle: { sizeBytes: 512, at: undefined },
+      }),
+    ).toBe("“a.pdf” is already on your Kindle. Queued copy: 300 KB, received 2 Jan. On the Kindle: 512 B. Replace it?");
+  });
+
+  it("without a comparison it is today's question", () => {
+    expect(messages.alreadyExistsQueued("a.pdf", undefined)).toBe(messages.alreadyExists("a.pdf"));
+  });
+
+  it("Keep and the stale-answer texts", () => {
+    expect(messages.queuedKept("Libro.pdf")).toBe(
+      "OK, I kept “Libro.pdf” as it is on your Kindle and dropped the queued copy.",
+    );
+    expect(messages.confirmationExpired).toBe("That request is no longer pending. Send me the file again.");
+  });
+});

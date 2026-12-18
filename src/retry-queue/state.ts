@@ -56,6 +56,17 @@ export type QueueItem = {
   kind?: "document";
   remoteFolder?: string;
   fileName?: string;
+  /**
+   * Kindle wait queue (S5): a queued document found a same-name file on the Kindle and the owner was
+   * asked Replace / Keep. Set once the question is sent; the scheduler skips the item until the owner
+   * answers (the buttons carry this item's `id`, so they survive a restart). Absent otherwise.
+   */
+  awaitingDecision?: true;
+  /**
+   * Kindle wait queue (S4): the owner already pressed Replace for this document, so the retry copies
+   * over a same-name file without asking again. Absent otherwise.
+   */
+  overwrite?: true;
 };
 
 /** The whole persisted file. `version` exists so a later format change can recognize old files. */
@@ -104,7 +115,8 @@ const isFileName = (v: unknown): v is string => typeof v === "string" && v !== "
  * invalid update fields (feature 6); the item itself is always kept.
  */
 function sanitizeItem(item: QueueItem): QueueItem {
-  const { meta, updateFrom, updateTo, replaces, waitingForKindle, kind, remoteFolder, fileName, ...rest } = item;
+  const { meta, updateFrom, updateTo, replaces, waitingForKindle, kind, remoteFolder, fileName, awaitingDecision, overwrite, ...rest } =
+    item;
   let validMeta: FicMeta | undefined;
   if (meta !== undefined && isFicMeta(meta)) {
     const { remoteFile, ...metaRest } = meta;
@@ -120,6 +132,8 @@ function sanitizeItem(item: QueueItem): QueueItem {
     ...(kind === "document" && { kind }),
     ...(isNonEmptyString(remoteFolder) && { remoteFolder }),
     ...(isFileName(fileName) && { fileName }),
+    ...(awaitingDecision === true && { awaitingDecision }),
+    ...(overwrite === true && { overwrite }),
   };
 }
 
