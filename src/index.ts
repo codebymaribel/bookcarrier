@@ -23,9 +23,9 @@ async function loadConfigOrLog(): Promise<ResolvedConfig | undefined> {
  * Daemon entrypoint: load config → restore the retry queue → build the bot → long polling until
  * SIGINT/SIGTERM. The retry timer is armed once polling has started, so the bot can notify.
  *
- * Exit codes matter to launchd (feature 2, `KeepAlive: { SuccessfulExit: false }`): a requested
+ * Exit codes matter to the host's supervisor (see hosts/README.md): a requested
  * shutdown exits 0 (not relaunched); a config error or a failed start (bad token, a second
- * instance polling the same bot) exits 1 (relaunched, with `ThrottleInterval`).
+ * instance polling the same bot) exits 1 (relaunched after a delay).
  */
 async function main(): Promise<void> {
   const config = await loadConfigOrLog();
@@ -34,7 +34,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  // R7.7: a missing fanficfare/scp/ssh (typically a trimmed PATH under launchd) is logged here, at
+  // R7.7: a missing fanficfare/scp/ssh (typically a trimmed PATH under a supervisor) is logged here, at
   // startup, instead of surfacing later as a misleading download error. It only logs.
   await checkRequiredBinaries(logger);
 

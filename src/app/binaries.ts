@@ -47,7 +47,7 @@ export async function findMissingBinaries(
 
 /**
  * Startup check (R7.7): logs one error naming every missing binary and the PATH searched, so a
- * PATH badly built by launchd shows up at startup instead of as a misleading download failure.
+ * PATH badly built by the host shows up at startup instead of as a misleading download failure.
  * Logs nothing when every binary is present. It only logs: the daemon still starts.
  */
 export async function checkRequiredBinaries(
@@ -58,7 +58,7 @@ export async function checkRequiredBinaries(
   const missing = await findMissingBinaries(names, pathEnv);
   if (missing.length === 0) return;
   logger.error(
-    `required binaries not found on the PATH: ${missing.join(", ")} (check EnvironmentVariables.PATH in the LaunchAgent plist)`,
+    `required binaries not found on the PATH: ${missing.join(", ")} (check the PATH the host gives the daemon; see hosts/README.md)`,
     { missing, path: pathEnv },
   );
 }

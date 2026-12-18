@@ -17,9 +17,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-const REPO = realpathSync(resolve(import.meta.dirname, ".."));
-const SCRIPT = join(REPO, "bin", "bookcarrierctl");
-const PLIST_TEMPLATE = join(REPO, "launchd", "com.codebymaribel.bookcarrier.plist");
+const REPO = realpathSync(resolve(import.meta.dirname, "..", "..", ".."));
+const SCRIPT = join(REPO, "hosts", "macos", "bin", "bookcarrierctl");
+const PLIST_TEMPLATE = join(REPO, "hosts", "macos", "launchd", "com.codebymaribel.bookcarrier.plist");
+const PLUGIN_TEMPLATE = join(REPO, "hosts", "macos", "swiftbar", "bookcarrier.10s.sh.template");
 const FIXTURES = resolve(import.meta.dirname, "fixtures", "bookcarrierctl");
 const LABEL = "com.codebymaribel.bookcarrier";
 const UID = String(process.getuid?.() ?? "");
@@ -150,18 +151,18 @@ function installPlist(content = "existing plist\n"): void {
 /** A copy of the repo layout the script needs, so REPO resolves to a temp dir. */
 function tempRepo(options: { dist?: boolean; plugin?: string; name?: string } = {}): string {
   const repo = join(root, options.name ?? "repo");
-  mkdirSync(join(repo, "bin"), { recursive: true });
-  copyFileSync(SCRIPT, join(repo, "bin", "bookcarrierctl"));
-  chmodSync(join(repo, "bin", "bookcarrierctl"), 0o755);
-  mkdirSync(join(repo, "launchd"), { recursive: true });
-  copyFileSync(PLIST_TEMPLATE, join(repo, "launchd", `${LABEL}.plist`));
+  mkdirSync(join(repo, "hosts", "macos", "bin"), { recursive: true });
+  copyFileSync(SCRIPT, join(repo, "hosts", "macos", "bin", "bookcarrierctl"));
+  chmodSync(join(repo, "hosts", "macos", "bin", "bookcarrierctl"), 0o755);
+  mkdirSync(join(repo, "hosts", "macos", "launchd"), { recursive: true });
+  copyFileSync(PLIST_TEMPLATE, join(repo, "hosts", "macos", "launchd", `${LABEL}.plist`));
   if (options.dist ?? true) {
     mkdirSync(join(repo, "dist"), { recursive: true });
     writeFileSync(join(repo, "dist", "index.js"), "// built\n");
   }
   if (options.plugin !== undefined) {
-    mkdirSync(join(repo, "swiftbar"), { recursive: true });
-    writeFileSync(join(repo, "swiftbar", "bookcarrier.10s.sh.template"), options.plugin);
+    mkdirSync(join(repo, "hosts", "macos", "swiftbar"), { recursive: true });
+    writeFileSync(join(repo, "hosts", "macos", "swiftbar", "bookcarrier.10s.sh.template"), options.plugin);
   }
   return repo;
 }
@@ -333,7 +334,7 @@ describe("T1 — status (R1, R6.1)", () => {
     mkdirSync(links, { recursive: true });
     mkdirSync(elsewhere, { recursive: true });
     mkdirSync(plugins, { recursive: true });
-    symlinkSync("../repo/bin/bookcarrierctl", join(links, "first"));
+    symlinkSync("../repo/hosts/macos/bin/bookcarrierctl", join(links, "first"));
     symlinkSync("first", join(links, "ctl"));
     installPlist();
     loaded("running");
@@ -524,7 +525,7 @@ describe("T3 — install, uninstall (R3)", () => {
     const repo = tempRepo();
     const template = readFileSync(PLIST_TEMPLATE, "utf8");
 
-    const result = run(["install"], { script: join(repo, "bin", "bookcarrierctl"), env: nodeEnv() });
+    const result = run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() });
 
     expect(result).toEqual({
       code: 0,
@@ -547,6 +548,19 @@ describe("T3 — install, uninstall (R3)", () => {
     expect(calls()).toEqual([`list ${LABEL}`, `bootstrap ${DOMAIN} ${plist}`]);
   });
 
+  it("install from the hosts/macos layout points ProgramArguments to <repo>/dist/index.js (R6.1)", () => {
+    const repo = tempRepo();
+
+    const result = run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() });
+
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    const written = readFileSync(plist, "utf8");
+    expect(written).toMatch(
+      new RegExp(`<key>ProgramArguments</key>\\s*<array>\\s*<string>[^<]*</string>\\s*<string>${repo}/dist/index\\.js</string>\\s*</array>`),
+    );
+  });
+
   it("install leaves the logs of an earlier install where they are (R3.5)", () => {
     const repo = tempRepo();
     mkdirSync(logDir, { recursive: true });
@@ -554,18 +568,18 @@ describe("T3 — install, uninstall (R3)", () => {
     writeFileSync(join(logDir, "bookcarrier.err.log"), "old err\n");
     const before = snapshot(logDir);
 
-    expect(run(["install"], { script: join(repo, "bin", "bookcarrierctl"), env: nodeEnv() }).code).toBe(0);
+    expect(run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() }).code).toBe(0);
     expect(snapshot(logDir)).toEqual(before);
   });
 
   it("reinstall with an invalid template leaves the old plist and the running job alone (R3.3)", () => {
     const repo = tempRepo();
-    const template = join(repo, "launchd", `${LABEL}.plist`);
+    const template = join(repo, "hosts", "macos", "launchd", `${LABEL}.plist`);
     writeFileSync(template, readFileSync(template, "utf8").replace("<key>RunAtLoad</key>", "<key>RunAtLoad</key><oops>"));
     installPlist("old plist\n");
     loaded("running");
 
-    const result = run(["install"], { script: join(repo, "bin", "bookcarrierctl"), env: nodeEnv() });
+    const result = run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() });
 
     expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
@@ -578,7 +592,7 @@ describe("T3 — install, uninstall (R3)", () => {
   it("install escapes XML and keeps spaces, & and | in the repo path (R3.1)", () => {
     const repo = tempRepo({ name: "my repo & R|D <x>" });
 
-    const result = run(["install"], { script: join(repo, "bin", "bookcarrierctl"), env: nodeEnv() });
+    const result = run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() });
 
     expect(result).toEqual({
       code: 0,
@@ -597,7 +611,7 @@ describe("T3 — install, uninstall (R3)", () => {
     installPlist("old plist\n");
     loaded("running");
 
-    const result = run(["install"], { script: join(repo, "bin", "bookcarrierctl"), env: nodeEnv() });
+    const result = run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() });
 
     expect(result.code).toBe(0);
     expect(result.stderr).toBe("");
@@ -612,7 +626,7 @@ describe("T3 — install, uninstall (R3)", () => {
     loaded("running");
 
     const result = run(["install"], {
-      script: join(repo, "bin", "bookcarrierctl"),
+      script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"),
       env: { ...nodeEnv(), LINGER: "2", BOOKCARRIER_STOP_POLL: "0.05" },
     });
 
@@ -637,7 +651,7 @@ describe("T3 — install, uninstall (R3)", () => {
     loaded("running");
 
     const result = run(["install"], {
-      script: join(repo, "bin", "bookcarrierctl"),
+      script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"),
       env: { ...nodeEnv(), LINGER: "100000", BOOKCARRIER_UNLOAD_TIMEOUT: "1", BOOKCARRIER_STOP_POLL: "0.05" },
     });
 
@@ -655,7 +669,7 @@ describe("T3 — install, uninstall (R3)", () => {
     const repo = tempRepo();
     failing("bootstrap");
 
-    const result = run(["install"], { script: join(repo, "bin", "bookcarrierctl"), env: nodeEnv() });
+    const result = run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() });
 
     expect(result).toEqual({
       code: 1,
@@ -691,7 +705,7 @@ describe("T3 — install, uninstall (R3)", () => {
     const nodePath = node === "present" ? join(fake, "node") : join(root, "no-node", "node");
 
     const result = run(["install"], {
-      script: join(repo, "bin", "bookcarrierctl"),
+      script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"),
       env: { BOOKCARRIER_NODE: nodePath },
     });
 
@@ -706,7 +720,7 @@ describe("T3 — install, uninstall (R3)", () => {
     installPlist("old plist\n");
     const before = snapshot(home);
 
-    const result = run(["install"], { script: join(repo, "bin", "bookcarrierctl"), env: nodeEnv() });
+    const result = run(["install"], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl"), env: nodeEnv() });
 
     expect(result.code).toBe(1);
     expect(snapshot(home)).toEqual(before);
@@ -827,12 +841,25 @@ describe("T5 — menubar install (R5.8)", () => {
     mkdirSync(plugins, { recursive: true });
     const target = join(plugins, "bookcarrier.10s.sh");
 
-    const result = run(["menubar", "install", plugins], { script: join(repo, "bin", "bookcarrierctl") });
+    const result = run(["menubar", "install", plugins], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl") });
 
     expect(result).toEqual({ code: 0, stdout: `Installed the menu bar plugin: ${target}\n`, stderr: "" });
     expect(readFileSync(target, "utf8")).toBe(`#!/bin/bash\nCTL=${repo}/bin/bookcarrierctl\necho ${repo}\n`);
     expect(statSync(target).mode & 0o111).toBe(0o111);
     expect(calls()).toEqual([]);
+  });
+
+  it("with the real template, the plugin's CTL default is <repo>/hosts/macos/bin/bookcarrierctl (R6.1)", () => {
+    const repo = tempRepo({ plugin: readFileSync(PLUGIN_TEMPLATE, "utf8") });
+    const plugins = join(root, "plugins");
+    mkdirSync(plugins, { recursive: true });
+
+    const result = run(["menubar", "install", plugins], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl") });
+
+    expect(result.code).toBe(0);
+    const content = readFileSync(join(plugins, "bookcarrier.10s.sh"), "utf8");
+    expect(content).toContain(`CTL="\${BOOKCARRIER_CTL:-${repo}/hosts/macos/bin/bookcarrierctl}"`);
+    expect(content).not.toContain("__REPO__");
   });
 
   it("replaces an existing plugin atomically: executable, filled in, no temp files left", () => {
@@ -843,7 +870,7 @@ describe("T5 — menubar install (R5.8)", () => {
     writeFileSync(target, "old plugin\n");
     chmodSync(target, 0o644);
 
-    const result = run(["menubar", "install", plugins], { script: join(repo, "bin", "bookcarrierctl") });
+    const result = run(["menubar", "install", plugins], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl") });
 
     expect(result).toEqual({ code: 0, stdout: `Installed the menu bar plugin: ${target}\n`, stderr: "" });
     const content = readFileSync(target, "utf8");
@@ -859,9 +886,9 @@ describe("T5 — menubar install (R5.8)", () => {
     mkdirSync(plugins, { recursive: true });
     const target = join(plugins, "bookcarrier.10s.sh");
     writeExecutable(target, "#!/bin/bash\necho old\n");
-    chmodSync(join(repo, "swiftbar", "bookcarrier.10s.sh.template"), 0o000);
+    chmodSync(join(repo, "hosts", "macos", "swiftbar", "bookcarrier.10s.sh.template"), 0o000);
 
-    const result = run(["menubar", "install", plugins], { script: join(repo, "bin", "bookcarrierctl") });
+    const result = run(["menubar", "install", plugins], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl") });
 
     expect(result).toEqual({
       code: 1,
@@ -877,7 +904,7 @@ describe("T5 — menubar install (R5.8)", () => {
     const repo = tempRepo({ plugin: template });
     const missing = join(root, "no-such-folder");
 
-    const result = run(["menubar", "install", missing], { script: join(repo, "bin", "bookcarrierctl") });
+    const result = run(["menubar", "install", missing], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl") });
 
     expect(result).toEqual({ code: 1, stdout: "", stderr: `Plugin folder not found: ${missing}\n` });
     expect(existsSync(missing)).toBe(false);
@@ -888,12 +915,12 @@ describe("T5 — menubar install (R5.8)", () => {
     const plugins = join(root, "plugins");
     mkdirSync(plugins, { recursive: true });
 
-    const result = run(["menubar", "install", plugins], { script: join(repo, "bin", "bookcarrierctl") });
+    const result = run(["menubar", "install", plugins], { script: join(repo, "hosts", "macos", "bin", "bookcarrierctl") });
 
     expect(result).toEqual({
       code: 1,
       stdout: "",
-      stderr: `Plugin template not found: ${repo}/swiftbar/bookcarrier.10s.sh.template\n`,
+      stderr: `Plugin template not found: ${repo}/hosts/macos/swiftbar/bookcarrier.10s.sh.template\n`,
     });
     expect(readdirSync(plugins)).toEqual([]);
   });

@@ -264,10 +264,10 @@ describe("SwiftBar plugin: actions and paths (R5.4, R5.5, R6.2)", () => {
     ]);
   });
 
-  it("without an override it calls __REPO__/bin/bookcarrierctl once the placeholder is filled", async () => {
+  it("without an override it calls __REPO__/hosts/macos/bin/bookcarrierctl once the placeholder is filled", async () => {
     const repo = join(dir, "repo");
-    await mkdir(join(repo, "bin"), { recursive: true });
-    const ctl = await fakeCtl(porcelain("running", "7", "0", "3", "1", "2"), 0, join(repo, "bin", "bookcarrierctl"));
+    await mkdir(join(repo, "hosts", "macos", "bin"), { recursive: true });
+    const ctl = await fakeCtl(porcelain("running", "7", "0", "3", "1", "2"), 0, join(repo, "hosts", "macos", "bin", "bookcarrierctl"));
     const filled = join(dir, "bookcarrier.10s.sh");
     await writeFile(filled, (await readFile(TEMPLATE, "utf8")).replaceAll("__REPO__", repo));
     await chmod(filled, 0o755);
@@ -300,7 +300,7 @@ describe("SwiftBar plugin: actions and paths (R5.4, R5.5, R6.2)", () => {
     for (const tag of ["hideAbout", "hideRunInTerminal", "hideLastUpdated", "hideDisablePlugin"]) {
       expect(source).toContain(`<swiftbar.${tag}>true</swiftbar.${tag}>`);
     }
-    expect(source).toContain("__REPO__/bin/bookcarrierctl");
+    expect(source).toContain("__REPO__/hosts/macos/bin/bookcarrierctl");
   });
 });
 
@@ -324,7 +324,7 @@ describe("SwiftBar plugin: bookcarrierctl missing or failing (R5.7)", () => {
       lines(
         "| sfimage=questionmark.circle",
         "---",
-        "bookcarrierctl not found or not executable: __REPO__/bin/bookcarrierctl",
+        "bookcarrierctl not found or not executable: __REPO__/hosts/macos/bin/bookcarrierctl",
         "---",
         ...openLines(),
       ),

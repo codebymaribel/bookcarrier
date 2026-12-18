@@ -4,8 +4,9 @@
 # See docs/specs/04-control-panel/design.md.
 set -euo pipefail
 
-# --- Repo, resolved from this script's own location, following symlinks (R6.1) -------------
-resolve_repo() {
+# --- Host dir (hosts/macos) and repo, resolved from this script's own location, following
+# symlinks (R6.1). The script lives in <repo>/hosts/macos/bin/. -------------------------------
+resolve_host() {
   local src="${BASH_SOURCE[0]}" dir
   while [ -L "$src" ]; do
     dir="$(cd -P "$(/usr/bin/dirname "$src")" && pwd)"
@@ -17,9 +18,13 @@ resolve_repo() {
   done
   cd -P "$(/usr/bin/dirname "$src")/.." && pwd
 }
+resolve_repo() {
+  cd -P "$(resolve_host)/../.." && pwd
+}
 
 # --- Constants and overridable binaries (R6.2: absolute paths, env overrides for tests) -------
 LABEL="com.codebymaribel.bookcarrier"
+HOST_DIR="$(resolve_host)"
 REPO="$(resolve_repo)"
 LAUNCHCTL="${BOOKCARRIER_LAUNCHCTL:-/bin/launchctl}"
 PLUTIL="${BOOKCARRIER_PLUTIL:-/usr/bin/plutil}"
@@ -37,8 +42,8 @@ MKTEMP="/usr/bin/mktemp"
 
 DOMAIN="gui/$("$ID" -u)"
 SERVICE="$DOMAIN/$LABEL"
-PLIST_TEMPLATE="$REPO/launchd/$LABEL.plist"
-PLUGIN_TEMPLATE="$REPO/swiftbar/bookcarrier.10s.sh.template"
+PLIST_TEMPLATE="$HOST_DIR/launchd/$LABEL.plist"
+PLUGIN_TEMPLATE="$HOST_DIR/swiftbar/bookcarrier.10s.sh.template"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG_DIR="$HOME/Library/Logs/Bookcarrier"
 # One file for the daemon's stdout and stderr (R3.5). Logs of earlier installs
