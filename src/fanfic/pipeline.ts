@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Logger, ResolvedConfig } from "../shared/index.js";
@@ -58,6 +58,8 @@ export type PipelineDeps = {
   fetchFromKindle?: typeof defaultFetchFromKindle;
   /** Kindle wait queue (S5): size, date and AO3 chapters of a local file. Defaults to the real reader. */
   inspect?: typeof defaultInspectFile;
+  /** Kindle wait queue (T5b): whether a queued item's spool file is still a regular file. Defaults to the real `stat`. */
+  savedCopyExists?: (path: string) => Promise<boolean>;
   /** Clock for the cooldown message; defaults to `Date.now`. */
   now?: () => number;
   /** Feature 5: decides, after each delivery, whether to offer Follow (R3.1, R6). */
@@ -176,6 +178,30 @@ function workIdOf(url: string): string {
   return link.ok ? link.workId : url;
 }
 
+/** A queued item's spool file is gone: it can never be sent, so it is dropped as a permanent failure. */
+class SavedCopyLost extends Error {
+  constructor(readonly name: string) {
+    super(`the saved copy of ${name} is missing`);
+  }
+}
+
+/**
+ * Whether the saved copy is still a regular file. Only a definite "not there" (ENOENT, ENOTDIR) is
+ * `false`; any other stat error rejects, so a transient I/O problem never drops a book (T5c).
+ */
+export async function regularFileExists(
+  path: string,
+  statFn: (path: string) => Promise<{ isFile(): boolean }> = stat,
+): Promise<boolean> {
+  try {
+    return (await statFn(path)).isFile();
+  } catch (err) {
+    const code = (err as { code?: unknown }).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw err;
+  }
+}
+
 /** The short error text kept in the queue and shown on give-up. */
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -218,6 +244,21 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
   const exists = deps.exists ?? existsOnKindle;
   const fetchFromKindle = deps.fetchFromKindle ?? defaultFetchFromKindle;
   const inspect = deps.inspect ?? defaultInspectFile;
+  const savedCopyExists = deps.savedCopyExists ?? regularFileExists;
+
+  /** Before any Kindle copy of a queued item: its spool file must still be there, else it is permanent. */
+  const requireSavedCopy = async (item: QueueItem): Promise<void> => {
+    if (item.epubPath === undefined) return; // damaged items keep their existing "no EPUB" handling
+    let exists: boolean;
+    try {
+      exists = await savedCopyExists(item.epubPath);
+    } catch (err) {
+      // Cannot tell (EACCES, EIO…): never drop the book on a doubt; the copy itself will decide (T5c).
+      logger.warn("could not check the saved copy; trying the copy anyway", { id: item.id, error: err });
+      return;
+    }
+    if (!exists) throw new SavedCopyLost(item.fileName ?? item.title ?? item.url);
+  };
 
   const uploadOptions: UploadOptions = {
     sshKeyPath: config.sshKeyPath,
@@ -381,6 +422,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         return;
       }
       try {
+        await requireSavedCopy(item);
         await copyDocument(item, reply);
       } catch (err) {
         // Replace: the owner approved, so a retry must not ask again whatever made the copy fail.
@@ -470,9 +512,26 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     return { text: messages.delivered(title) };
   };
 
+  /**
+   * S7: the queued copy of this work that a newer version may replace: a fic already downloaded (stage
+   * `upload`, not a document) whose chapter count is known (`updateTo` of an update, else `meta.chapters`).
+   * `undefined` when there is none, or when the work has ANY other queue item (e.g. a download-stage one).
+   */
+  const replaceableCopy = (ref: FicRef): { item: QueueItem; chapters: number } | undefined => {
+    const items = queue.items().filter((item) => item.url === ref.url);
+    const [item] = items;
+    if (items.length !== 1 || item === undefined) return undefined;
+    if (item.stage !== "upload" || item.kind === "document" || item.epubPath === undefined) return undefined;
+    const chapters = item.updateTo ?? item.meta?.chapters;
+    return chapters === undefined ? undefined : { item, chapters };
+  };
+
   /** R6.4, R5.7: the two reasons the daily check makes no AO3 request for a fic (decided inside the chain). */
   const queueGuard = (ref: FicRef): { kind: "in-queue" } | { kind: "cooling-down"; until: number } | undefined => {
-    if (queue.items().some((item) => item.url === ref.url)) return { kind: "in-queue" };
+    // S7: a downloaded copy waiting for the Kindle does not stop the check: a newer version replaces it.
+    if (replaceableCopy(ref) === undefined && queue.items().some((item) => item.url === ref.url)) {
+      return { kind: "in-queue" };
+    }
     const until = queue.cooldownUntil();
     return until === undefined ? undefined : { kind: "cooling-down", until };
   };
@@ -481,6 +540,10 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     exclusive(async () => {
       const guard = queueGuard(req);
       if (guard !== undefined) return guard;
+      // S7: re-read the live queue here, inside the chain (a retry may have delivered or changed the item).
+      const copy = replaceableCopy(req);
+      if (copy !== undefined && req.toChapters <= copy.chapters) return { kind: "in-queue" };
+      const old = copy?.item;
       return deliver({
         id: deps.newId(),
         url: req.url,
@@ -488,10 +551,12 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         say: (message) => safely(notify, message),
         notify,
         update: {
-          fromChapters: req.fromChapters,
+          // The range covers everything not yet delivered: an older queued update already knows where it started.
+          fromChapters: old?.updateFrom ?? req.fromChapters,
           toChapters: req.toChapters,
-          ...(req.replaces !== undefined && { replaces: req.replaces }),
+          ...((old?.replaces ?? req.replaces) !== undefined && { replaces: old?.replaces ?? req.replaces }),
         },
+        ...(old !== undefined && { replacing: old }),
       });
     });
 
@@ -543,14 +608,27 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     notify: Send;
     /** Set by `deliverUpdate`: the check started this delivery (R6). */
     update?: { fromChapters: number; toChapters: number; replaces?: string };
+    /** S7: the older queued copy this delivery replaces; removed (with its spool) once the new one is delivered or queued. */
+    replacing?: QueueItem;
   }): Promise<DeliverOutcome> => {
-    const { id, url, workId, say, notify, update } = req;
+    const { id, url, workId, say, notify, update, replacing } = req;
+    /** S7: the older copy goes away only once the newer one is safe (delivered or queued); never throws. */
+    const dropReplaced = async (): Promise<void> => {
+      if (replacing === undefined) return;
+      try {
+        await queue.remove(replacing.id);
+      } catch (err) {
+        logger.error("could not remove the replaced queue item", { id: replacing.id, error: err });
+      }
+      await discard(replacing.id);
+    };
     let result: DownloadResult | undefined;
     try {
       result = await download(id, url, workId);
       await deps.upload(result.filePath, uploadOptions);
       logger.info("delivered", { workId, title: result.title });
       await deleteReplaced(update?.replaces, result.filePath, workId);
+      await dropReplaced();
       const notice = await deliveryNotice(result.title, result.meta, update?.fromChapters);
       await safely(notify, notice.text, notice.action);
       if (update === undefined) hook(workId, (u) => u.deliveredManually(workId));
@@ -559,6 +637,15 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     } catch (err) {
       if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId });
       else logger.error("request failed", { workId, error: err, stderr: stderrOf(err) });
+      if (replacing !== undefined && result === undefined && classifyFailure(err) === "transient") {
+        // S7: the newer download failed; the older copy keeps waiting, nothing new is queued.
+        await discard(id);
+        const ao3 = ao3FailureOf(err);
+        if (ao3 === "rate-limited" || ao3 === "network") {
+          return { kind: "cooling-down", until: now() + config.deferredRetryMs };
+        }
+        return { kind: "in-queue" };
+      }
       if (classifyFailure(err) === "transient") {
         try {
           await queue.enqueue({
@@ -576,13 +663,18 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
               updateTo: update.toChapters,
               ...(update.replaces !== undefined && { replaces: update.replaces }),
             }),
+            ...(replacing?.waitingForKindle === true && { waitingForKindle: true as const }),
           });
           logger.info("enqueued", { workId, id });
-          await say(
-            result === undefined
-              ? messages.queuedDownload(errorText(err), windowMinutes)
-              : messages.queuedUpload(result.title, errorText(err)),
-          );
+          await dropReplaced();
+          // S7: a replacement says nothing new: the owner already got the enqueue (or the wait) notice for the older copy.
+          if (replacing === undefined) {
+            await say(
+              result === undefined
+                ? messages.queuedDownload(errorText(err), windowMinutes)
+                : messages.queuedUpload(result.title, errorText(err)),
+            );
+          }
           return {
             kind: "queued",
             ao3Unreachable:
@@ -612,6 +704,14 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
    * the item and says so; a transient one is recorded and rescheduled, with the one-time notices.
    */
   const failedRetry = async (current: QueueItem, err: unknown, notify: Send): Promise<void> => {
+    if (err instanceof SavedCopyLost) {
+      logger.warn("the saved copy of a queued item is missing; dropping it", { id: current.id, name: err.name });
+      await queue.remove(current.id);
+      await discard(current.id);
+      await safely(notify, messages.savedCopyLost(err.name));
+      gaveUpHook(current);
+      return;
+    }
     if (isRateLimited(err)) logger.warn(RATE_LIMITED_LOG, { workId: workIdOf(current.url) });
     else logger.warn("retry failed", { id: current.id, error: err, stderr: stderrOf(err) });
     if (
@@ -690,6 +790,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
         const result = await download(current.id, current.url, workId.ok ? workId.workId : "unknown");
         current = await queue.promoteToUpload(current.id, result.filePath, result.title, result.meta);
       }
+      if (item.stage === "upload") await requireSavedCopy(current);
       if (current.kind === "document") {
         await deliverDocument(current, notify);
         return;
@@ -752,6 +853,8 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
 /** What `deliver` reports back; `handle` ignores it, `deliverUpdate` returns it. */
 type DeliverOutcome =
   | { kind: "delivered" }
+  | { kind: "in-queue" }
+  | { kind: "cooling-down"; until: number }
   | { kind: "queued"; ao3Unreachable: boolean }
   | { kind: "failed"; detail: string };
 
