@@ -43,10 +43,17 @@ export const messages = {
   queuedDownload: (detail: string, windowMinutes: number) =>
     `I couldn't download that fic right now (${detail}). ` +
     `I'll keep retrying for up to ${windowMinutes} minutes and tell you how it goes.`,
-  /** Feature 2, R1.3 + R6.1: a downloaded fic whose upload failed transiently and was enqueued. */
-  queuedUpload: (title: string, detail: string, windowMinutes: number) =>
+  /**
+   * Feature 2, R1.3 + R6.1: a downloaded fic whose upload failed transiently and was enqueued. It is
+   * kept until the Kindle answers, with no time limit (kindle-wait-queue S1, S3).
+   */
+  queuedUpload: (title: string, detail: string) =>
     `I downloaded “${title}” but couldn't send it to your Kindle (${detail}). ` +
-    `I'll keep retrying for up to ${windowMinutes} minutes; it will get there once the Kindle is awake and on the Wi-Fi.`,
+    "I'll keep it and retry until the Kindle is awake and on the Wi-Fi.",
+  /** kindle-wait-queue S3: the backoff ladder ran out on a book in hand; said once, retries continue. */
+  waitingForKindle: (name: string, retryInMs: number) =>
+    `I still can't reach your Kindle, so “${name}” hasn't been sent yet. Please check that it's on, awake and on the Wi-Fi. ` +
+    `I'll try again in about ${formatWait(retryInMs)} and keep trying until it gets there.`,
   /** Feature 2, R4.1 + R6.4 */
   gaveUp: (name: string, lastError: string, windowMinutes: number) =>
     `I gave up on “${name}” after ${windowMinutes} minutes of retries. Last error: ${lastError}. ` +

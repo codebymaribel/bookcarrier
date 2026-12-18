@@ -182,13 +182,14 @@ describe("recordFailure (R3.3, R4.1)", () => {
     expect(outcome).toEqual({
       giveUp: false,
       deferred: false,
+      waitingForKindle: false,
       item: expect.objectContaining({ attempts: 1, lastError: "second", nextAttemptAt: 3 * MIN }),
     });
   });
 
-  it("walks the full ladder: retries at 1, 3, 7, 15, 30 min, then gives up", async () => {
+  it("walks the full ladder: retries at 1, 3, 7, 15, 30 min, then gives up a download", async () => {
     const { queue, setNow } = setup({ now: 0 });
-    await queue.enqueue({ url: "u", stage: "upload", error: "e" });
+    await queue.enqueue({ url: "u", stage: "download", error: "e" });
     const times: number[] = [queue.items()[0]!.nextAttemptAt];
     for (;;) {
       setNow(times.at(-1)!);
@@ -200,18 +201,120 @@ describe("recordFailure (R3.3, R4.1)", () => {
     expect(queue.items()).toEqual([]);
   });
 
-  it("gives up when the window passed (e.g. the daemon was down), removing and persisting", async () => {
+  it("gives up a download when the window passed (e.g. the daemon was down), removing and persisting", async () => {
     const { queue, setNow, writes } = setup({ now: 0 });
-    await queue.enqueue({ url: "u", stage: "upload", error: "e" });
+    await queue.enqueue({ url: "u", stage: "download", error: "e" });
     setNow(31 * MIN);
     const outcome = await queue.recordFailure("id-1", "last error");
     expect(outcome).toEqual({
       giveUp: true,
       deferred: false,
+      waitingForKindle: false,
       item: expect.objectContaining({ lastError: "last error" }),
     });
     expect(queue.items()).toEqual([]);
     expect(writes.at(-1)).toEqual({ version: 1, items: [] });
+  });
+});
+
+describe("waiting for the Kindle (kindle-wait-queue S1–S3)", () => {
+  it("an upload walks the ladder, then waits for the Kindle every 30 min instead of giving up (S1, S2)", async () => {
+    const { queue, setNow, writes } = setup({ now: 0 });
+    await queue.enqueue({ url: "u", stage: "upload", epubPath: "/p", title: "T", error: "e" });
+    const times: number[] = [queue.items()[0]!.nextAttemptAt];
+    for (const _ of [1, 2, 3, 4]) {
+      setNow(times.at(-1)!);
+      const outcome = await queue.recordFailure("id-1", "e");
+      expect(outcome).toMatchObject({ giveUp: false, waitingForKindle: false });
+      times.push(outcome.item.nextAttemptAt);
+    }
+    setNow(times.at(-1)!);
+    const entered = await queue.recordFailure("id-1", "Host is down");
+    expect(times).toEqual([1, 3, 7, 15, 30].map((m) => m * MIN));
+    expect(entered).toEqual({
+      giveUp: false,
+      deferred: false,
+      waitingForKindle: true,
+      item: expect.objectContaining({
+        waitingForKindle: true,
+        lastError: "Host is down",
+        nextAttemptAt: 60 * MIN,
+        epubPath: "/p",
+      }),
+    });
+    expect(queue.items()).toEqual([entered.item]);
+    expect(writes.at(-1)?.items).toEqual([entered.item]);
+  });
+
+  it("once waiting, every failure is silent and 30 min apart, with no limit (S2, S3)", async () => {
+    const { queue, setNow } = setup({ now: 0 });
+    await queue.enqueue({ url: "u", stage: "upload", epubPath: "/p", error: "e" });
+    setNow(31 * MIN);
+    expect(await queue.recordFailure("id-1", "e")).toMatchObject({ waitingForKindle: true });
+    for (let at = 61 * MIN; at < 7 * 24 * HOUR; at += 30 * MIN) {
+      setNow(at);
+      const outcome = await queue.recordFailure("id-1", "e");
+      expect(outcome).toMatchObject({
+        giveUp: false,
+        deferred: false,
+        waitingForKindle: false,
+        item: { waitingForKindle: true, nextAttemptAt: at + 30 * MIN },
+      });
+    }
+    expect(queue.items()).toHaveLength(1);
+  });
+
+  it("an upload enqueued long ago (daemon down) enters the wait instead of giving up (S1)", async () => {
+    const { queue, setNow } = setup({ now: 0 });
+    await queue.enqueue({ url: "u", stage: "upload", epubPath: "/p", error: "e" });
+    setNow(3 * 24 * HOUR);
+    expect(await queue.recordFailure("id-1", "e")).toMatchObject({
+      giveUp: false,
+      waitingForKindle: true,
+      item: { nextAttemptAt: 3 * 24 * HOUR + 30 * MIN },
+    });
+  });
+
+  it("a download promoted to upload in the same retry waits for the Kindle when the copy fails (S1)", async () => {
+    const { queue, setNow } = setup({ now: 0 });
+    await queue.enqueue({ url: "u", stage: "download", error: "e" });
+    setNow(31 * MIN);
+    await queue.promoteToUpload("id-1", "/s/x.epub", "T");
+    expect(await queue.recordFailure("id-1", "e")).toMatchObject({ giveUp: false, waitingForKindle: true });
+  });
+
+  it("a deferred (429) item that reached stage upload keeps the 2 h cadence past 24 h, never giving up (S1)", async () => {
+    const { queue, setNow } = setup({ now: 0 });
+    await exhaustLadder(queue, setNow);
+    await queue.recordFailure("id-1", "429", { rateLimited: true });
+    await queue.promoteToUpload("id-1", "/s/x.epub", "T");
+    setNow(30 * HOUR);
+    expect(await queue.recordFailure("id-1", "Host is down")).toMatchObject({
+      giveUp: false,
+      deferred: false,
+      waitingForKindle: false,
+      item: { deferred: true, nextAttemptAt: 32 * HOUR },
+    });
+  });
+
+  it("uses the configured kindleRetryMs (S2)", async () => {
+    let now = 0;
+    const { store } = memoryStore();
+    const queue = createQueue({
+      store,
+      initial: [],
+      now: () => now,
+      newId: () => "id-1",
+      backoffMs: [MIN],
+      giveUpAfterMs: MIN,
+      kindleRetryMs: 10 * MIN,
+    });
+    await queue.enqueue({ url: "u", stage: "upload", epubPath: "/p", error: "e" });
+    now = MIN;
+    expect(await queue.recordFailure("id-1", "e")).toMatchObject({
+      waitingForKindle: true,
+      item: { nextAttemptAt: 11 * MIN },
+    });
   });
 });
 
@@ -235,6 +338,7 @@ describe("rate-limit deferral (S1–S4)", () => {
     expect(outcome).toEqual({
       giveUp: false,
       deferred: true,
+      waitingForKindle: false,
       item: expect.objectContaining({
         deferred: true,
         lastError: "HTTP Error 429",

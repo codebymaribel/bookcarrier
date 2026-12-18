@@ -142,6 +142,14 @@ describe("loadConfig", () => {
     expect(problems[1]).toMatch(/"deferredGiveUpAfterMs"/);
   });
 
+  it("kindleRetryMs defaults to 30 min, accepts an override and rejects a non-positive one (kindle-wait-queue S2)", async () => {
+    expect((await loadConfig(await writeConfig(valid))).kindleRetryMs).toBe(1_800_000);
+    expect((await loadConfig(await writeConfig({ ...valid, kindleRetryMs: 600_000 }))).kindleRetryMs).toBe(600_000);
+    const problems = await problemsOf(loadConfig(await writeConfig({ ...valid, kindleRetryMs: 0 })));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/"kindleRetryMs"/);
+  });
+
   it("accepts retry-queue overrides and expands ~ in their paths", async () => {
     const config = await loadConfig(
       await writeConfig({
@@ -254,6 +262,7 @@ describe("loadConfig", () => {
       expect(Object.keys(parseConfig(valid)).filter((k) => /retry/i.test(k))).toEqual([
         "retryBackoffMinutes",
         "deferredRetryMs",
+        "kindleRetryMs",
       ]);
     });
   });

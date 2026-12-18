@@ -34,6 +34,12 @@ export type QueueItem = {
    */
   deferred?: boolean;
   /**
+   * Set once an upload-stage item outlasted the backoff ladder: the book is in hand and only the
+   * Kindle is missing, so it is retried every `kindleRetryMs` with no limit (kindle-wait-queue S1, S2).
+   * Marks that the owner was already told (S3). Absent on every other item.
+   */
+  waitingForKindle?: true;
+  /**
    * Daily-check update (feature 6): chapters the follow had when the update was requested, the count
    * AO3 reported, and the file name of the previous EPUB on the Kindle to delete after the upload
    * (R5.8). Absent on a manual link and in files written before the feature.
@@ -89,7 +95,7 @@ const isFileName = (v: unknown): v is string => typeof v === "string" && v !== "
  * invalid update fields (feature 6); the item itself is always kept.
  */
 function sanitizeItem(item: QueueItem): QueueItem {
-  const { meta, updateFrom, updateTo, replaces, ...rest } = item;
+  const { meta, updateFrom, updateTo, replaces, waitingForKindle, ...rest } = item;
   let validMeta: FicMeta | undefined;
   if (meta !== undefined && isFicMeta(meta)) {
     const { remoteFile, ...metaRest } = meta;
@@ -101,6 +107,7 @@ function sanitizeItem(item: QueueItem): QueueItem {
     ...(isPositiveSafeInteger(updateFrom) && { updateFrom }),
     ...(isPositiveSafeInteger(updateTo) && { updateTo }),
     ...(isFileName(replaces) && { replaces }),
+    ...(waitingForKindle === true && { waitingForKindle }),
   };
 }
 

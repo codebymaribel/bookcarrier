@@ -354,7 +354,12 @@ describe("enqueueing (R1, R6.1)", () => {
       }),
     ]);
     expect(deps.spool.discard).not.toHaveBeenCalled();
-    expect(replies).toEqual([messages.ack, messages.queuedUpload("Title", UNREACHABLE.message, 30)]);
+    expect(replies).toEqual([messages.ack, messages.queuedUpload("Title", UNREACHABLE.message)]);
+    // kindle-wait-queue S3: no "up to 30 minutes" promise for a book already in hand.
+    expect(replies[1]).toBe(
+      `I downloaded “Title” but couldn't send it to your Kindle (${UNREACHABLE.message}). ` +
+        "I'll keep it and retry until the Kindle is awake and on the Wi-Fi.",
+    );
   });
 
   it("permanent upload failure (broken config) → NOT enqueued, configuration message (R1.4, acceptance 6)", async () => {
@@ -485,16 +490,57 @@ describe("retries (R3, R4, R5.2, R6)", () => {
     expect(deps.spool.discard).not.toHaveBeenCalled();
   });
 
-  it("give-up → notifies with the last error, removes the item and cleans the spool (R4, R6.4, acceptance 3)", async () => {
+  it("give-up of a download → notifies with the last error, removes the item and cleans the spool (R4, R6.4, acceptance 3)", async () => {
+    const item = queued({ stage: "download", attempts: 4, nextAttemptAt: 30 * MIN });
+    delete item.epubPath;
+    const { pipeline, notify, notices, queue, deps } = setup(
+      { download: vi.fn().mockRejectedValue(TIMEOUT_DOWNLOAD) },
+      { initial: [item], now: () => 30 * MIN },
+    );
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([]);
+    expect(deps.spool.discard).toHaveBeenCalledWith("q-1");
+    expect(notices).toEqual([messages.gaveUp("Title", TIMEOUT_DOWNLOAD.message, 30)]);
+  });
+
+  it("an upload past the ladder waits for the Kindle: kept with its spool, owner told once to check it (kindle-wait-queue S1–S3)", async () => {
     const item = queued({ attempts: 4, nextAttemptAt: 30 * MIN });
     const { pipeline, notify, notices, queue, deps } = setup(
       { upload: vi.fn().mockRejectedValue(UNREACHABLE) },
       { initial: [item], now: () => 30 * MIN },
     );
     await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([
+      expect.objectContaining({ id: "q-1", waitingForKindle: true, nextAttemptAt: 60 * MIN }),
+    ]);
+    expect(deps.spool.discard).not.toHaveBeenCalled();
+    expect(notices).toEqual([messages.waitingForKindle("Title", 30 * MIN)]);
+    expect(notices[0]).toBe(
+      "I still can't reach your Kindle, so “Title” hasn't been sent yet. Please check that it's on, awake and on the Wi-Fi. " +
+        "I'll try again in about 30 minutes and keep trying until it gets there.",
+    );
+  });
+
+  it("a waiting upload that fails again is silent and kept 30 min later (kindle-wait-queue S2, S3)", async () => {
+    const item = queued({ attempts: 9, nextAttemptAt: 3 * 24 * 60 * MIN, waitingForKindle: true });
+    const at = 3 * 24 * 60 * MIN;
+    const { pipeline, notify, notices, queue, deps } = setup(
+      { upload: vi.fn().mockRejectedValue(UNREACHABLE) },
+      { initial: [item], now: () => at },
+    );
+    await pipeline.processDue([item], notify);
+    expect(queue.items()).toEqual([expect.objectContaining({ id: "q-1", nextAttemptAt: at + 30 * MIN })]);
+    expect(deps.spool.discard).not.toHaveBeenCalled();
+    expect(notices).toEqual([]);
+  });
+
+  it("a waiting upload delivered once the Kindle is back → removed, spool cleaned, delivery announced (kindle-wait-queue S2)", async () => {
+    const item = queued({ attempts: 9, waitingForKindle: true });
+    const { pipeline, notify, notices, queue, deps } = setup({}, { initial: [item], now: () => 2 * 60 * MIN });
+    await pipeline.processDue([item], notify);
     expect(queue.items()).toEqual([]);
     expect(deps.spool.discard).toHaveBeenCalledWith("q-1");
-    expect(notices).toEqual([messages.gaveUp("Title", UNREACHABLE.message, 30)]);
+    expect(notices).toEqual([messages.delivered("Title")]);
   });
 
   it("a download-stage item that gives up is named by its URL (no title yet)", async () => {
@@ -633,7 +679,7 @@ const botConfig: ResolvedConfig = {
   giveUpAfterMs: 30 * MIN,
   retryBackoffMinutes: [1, 2, 4, 8, 15],
   deferredRetryMs: 7_200_000,
-  deferredGiveUpAfterMs: 86_400_000,
+  deferredGiveUpAfterMs: 86_400_000, kindleRetryMs: 1_800_000,
   dailyCheckTime: "12:00",
   dailyCheckPauseMs: 0,
   dailyCheckStatePath: "/q/daily-check.json",
@@ -909,7 +955,7 @@ describe("createBot — wiring", () => {
   it("an unreachable Kindle is reported as enqueued (acceptance 1)", async () => {
     const { bot, sent, queue } = botWith({ upload: vi.fn().mockRejectedValue(UNREACHABLE) });
     await bot.handleUpdate(textUpdate(1, OWNER, LINK));
-    expect(sent.at(-1)?.text).toBe(messages.queuedUpload("Title", UNREACHABLE.message, 30));
+    expect(sent.at(-1)?.text).toBe(messages.queuedUpload("Title", UNREACHABLE.message));
     expect(queue.items()).toHaveLength(1);
   });
 
@@ -1506,7 +1552,7 @@ describe("deliverUpdate (feature 6, T11: R6, R7.2, R10.1, R11.1)", () => {
       }),
     ]);
     expect(sent).toEqual([
-      { text: messages.queuedUpload("Real_Title", UNREACHABLE.message, 30), action: undefined },
+      { text: messages.queuedUpload("Real_Title", UNREACHABLE.message), action: undefined },
     ]);
   });
 
@@ -1647,16 +1693,17 @@ describe("update hooks and the replaced file (feature 6, T12: R5.8, R6.8, R6.10)
     const upd = (o: Partial<QueueItem> = {}) => queued({ updateFrom: 12, updateTo: 14, meta: UMETA, ...o });
 
     it("a retry that gives up (window ran out) calls gaveUp({workId, chapters: updateTo}) AFTER feature 2's message", async () => {
-      const item = upd({ attempts: 4, nextAttemptAt: 30 * MIN });
+      const item = upd({ stage: "download", attempts: 4, nextAttemptAt: 30 * MIN });
+      delete item.epubPath;
       const { pipeline, notify, events, gaveUp, queue } = hookSetup(
-        { upload: vi.fn().mockRejectedValue(UNREACHABLE) },
+        { download: vi.fn().mockRejectedValue(TIMEOUT_DOWNLOAD) },
         { initial: [item], now: () => 30 * MIN },
       );
       gaveUp.mockImplementation(() => events.push("hook gaveUp"));
       await pipeline.processDue([item], notify);
       expect(queue.items()).toEqual([]);
       expect(gaveUp).toHaveBeenCalledExactlyOnceWith({ workId: "65164981", chapters: 14 });
-      expect(events.at(-2)).toBe(`notify ${messages.gaveUp("Title", UNREACHABLE.message, 30)}`);
+      expect(events.at(-2)).toBe(`notify ${messages.gaveUp("Title", TIMEOUT_DOWNLOAD.message, 30)}`);
       expect(events.at(-1)).toBe("hook gaveUp");
     });
 
@@ -1690,8 +1737,9 @@ describe("update hooks and the replaced file (feature 6, T12: R5.8, R6.8, R6.10)
     });
 
     it("an item WITHOUT updateTo (a manual link) calls nothing when it gives up or fails permanently", async () => {
-      const giveUpItem = queued({ attempts: 4, nextAttemptAt: 30 * MIN });
-      const a = hookSetup({ upload: vi.fn().mockRejectedValue(UNREACHABLE) }, { initial: [giveUpItem], now: () => 30 * MIN });
+      const giveUpItem = queued({ stage: "download", attempts: 4, nextAttemptAt: 30 * MIN });
+      delete giveUpItem.epubPath;
+      const a = hookSetup({ download: vi.fn().mockRejectedValue(TIMEOUT_DOWNLOAD) }, { initial: [giveUpItem], now: () => 30 * MIN });
       await a.pipeline.processDue([giveUpItem], a.notify);
       expect(a.queue.items()).toEqual([]);
       const permanentItem = queued({});
@@ -1727,10 +1775,23 @@ describe("update hooks and the replaced file (feature 6, T12: R5.8, R6.8, R6.10)
       expect(gaveUp).not.toHaveBeenCalled();
     });
 
-    it("a throwing gaveUp hook is logged and changes neither the queue nor the messages", async () => {
+    it("an update waiting for the Kindle does not give up and does not call gaveUp (kindle-wait-queue S1)", async () => {
       const item = upd({ attempts: 4, nextAttemptAt: 30 * MIN });
-      const { pipeline, notify, notices, gaveUp, queue, logger } = hookSetup(
+      const { pipeline, notify, notices, gaveUp, queue } = hookSetup(
         { upload: vi.fn().mockRejectedValue(UNREACHABLE) },
+        { initial: [item], now: () => 30 * MIN },
+      );
+      await pipeline.processDue([item], notify);
+      expect(queue.items()).toEqual([expect.objectContaining({ id: "q-1", waitingForKindle: true })]);
+      expect(gaveUp).not.toHaveBeenCalled();
+      expect(notices).toEqual([messages.waitingForKindle("Title", 30 * MIN)]);
+    });
+
+    it("a throwing gaveUp hook is logged and changes neither the queue nor the messages", async () => {
+      const item = upd({ stage: "download", attempts: 4, nextAttemptAt: 30 * MIN });
+      delete item.epubPath;
+      const { pipeline, notify, notices, gaveUp, queue, logger } = hookSetup(
+        { download: vi.fn().mockRejectedValue(TIMEOUT_DOWNLOAD) },
         { initial: [item], now: () => 30 * MIN },
       );
       gaveUp.mockImplementation(() => {
@@ -1738,7 +1799,7 @@ describe("update hooks and the replaced file (feature 6, T12: R5.8, R6.8, R6.10)
       });
       await expect(pipeline.processDue([item], notify)).resolves.toBeUndefined();
       expect(queue.items()).toEqual([]);
-      expect(notices).toEqual([messages.gaveUp("Title", UNREACHABLE.message, 30)]);
+      expect(notices).toEqual([messages.gaveUp("Title", TIMEOUT_DOWNLOAD.message, 30)]);
       expect(logger.error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ workId: "65164981" }));
     });
   });

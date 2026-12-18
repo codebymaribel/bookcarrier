@@ -23,7 +23,7 @@ celular ──enviar archivo──▶ bot de Telegram ──▶ Bookcarrier ─�
 - **Revisa una vez por día si tus fics seguidos tienen capítulos nuevos** y te los manda solo, con un mensaje por fic actualizado (ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones)).
 - Tiene los comandos `/list`, `/drop` y `/status` para ver los fics seguidos y la cola de reintentos, dejar de seguir un fic y revisar el estado del demonio (ver [Comandos del bot](#comandos-del-bot)).
 - Te avisa en el chat si se entregó o qué falló exactamente.
-- Si el fallo es transitorio (AO3 caído o limitando pedidos, el WiFi de la Kindle dormido), **guarda el pedido en una cola persistente y lo reintenta por su cuenta** durante hasta 30 minutos; si para entonces AO3 sigue limitando pedidos (`429`), guarda el pedido y lo vuelve a intentar cada 2 horas durante hasta 24 horas (ver [Cola de reintentos](#cola-de-reintentos)). Los documentos **no** se reintentan: si la Kindle no responde, volvés a mandar el archivo.
+- Si el fallo es transitorio (AO3 caído o limitando pedidos, el WiFi de la Kindle dormido), **guarda el pedido en una cola persistente y lo reintenta por su cuenta** durante hasta 30 minutos; si para entonces AO3 sigue limitando pedidos (`429`), guarda el pedido y lo vuelve a intentar cada 2 horas durante hasta 24 horas. Un fic que ya se descargó y solo le falta llegar a la Kindle nunca se abandona: pasados esos 30 minutos se reintenta cada 30 minutos hasta que se entregue (ver [Cola de reintentos](#cola-de-reintentos)). Los documentos **no** se reintentan: si la Kindle no responde, volvés a mandar el archivo.
 
 - Corre 24/7 en el host que elijas: un LaunchAgent de macOS con panel de control e ítem en la barra de menú, o un TV box Android con Termux; arranca solo y vuelve si se cae (ver [Ejecutalo 24/7: elegí un host](#4-ejecutalo-247-elegí-un-host)).
 - Solo le responde a **vos**: los mensajes de cualquier otra cuenta de Telegram se ignoran sin responder.
@@ -86,6 +86,7 @@ Después editalo:
 | `retryBackoffMinutes` | | `[1, 2, 4, 8, 15]` | Espera antes de cada reintento, en minutos. Una lista no vacía de enteros positivos. |
 | `deferredRetryMs` | | `7200000` | Cuando AO3 sigue respondiendo `429` pasado `giveUpAfterMs`, el pedido se guarda y se reintenta con esta frecuencia (2 h). Ver [Cola de reintentos](#cola-de-reintentos). |
 | `deferredGiveUpAfterMs` | | `86400000` | Un pedido diferido por el límite de AO3 se abandona cuando su próximo reintento caería más allá de este tiempo desde que se encoló por primera vez (24 h). |
+| `kindleRetryMs` | | `1800000` | Un fic ya descargado que no llega a la Kindle se reintenta con esta frecuencia (30 min) cuando se agota la escalera de esperas, sin límite, hasta que se entregue. Un entero positivo. Ver [Cuando la Kindle no responde](#cuando-la-kindle-no-responde). |
 | `dailyCheckTime` | | `"12:00"` | Hora de la revisión diaria de actualizaciones, `"HH:MM"` (24 h), en **UTC**, no en la hora local del host. El valor por defecto `"12:00"` UTC son las 09:00 en Argentina (UTC−3); para otra zona, sumá o restá su diferencia. Un valor inválido (por ejemplo `"9:00"` o `"24:00"`) **no** frena el demonio, a diferencia de los otros campos: deja un aviso en el log y desactiva solo la revisión diaria hasta que lo arregles y reinicies. Ver [Revisión diaria de actualizaciones](#revisión-diaria-de-actualizaciones). |
 | `dailyCheckPauseMs` | | `60000` | Pausa entre dos fics revisados en una misma corrida (1 min), para no golpear AO3 de golpe. Un entero no negativo. |
 | `dailyCheckStatePath` | | `~/.bookcarrier/daily-check.json` | Archivo de estado de la revisión diaria (cuándo empezó la última, fics que faltan revisar, fics en los que la cola se rindió). Un `~` inicial se expande. |
@@ -124,9 +125,10 @@ Compartí (o pegá) un link a un work de AO3 con el bot, o mandale un documento 
 | Un link a una serie, a un usuario, a una colección… | Ese tipo de link todavía no está soportado. |
 | Un link, pero AO3 está caído, limita pedidos (429/403) o no responde a tiempo | No lo pudo descargar por ahora y lo va a seguir reintentando durante hasta 30 minutos. |
 | Un link a un work que no existe | La causa; **no** se reintenta. |
-| Un link, pero la Kindle está apagada o dormida | El fic se descargó pero no se pudo enviar; lo va a seguir reintentando durante hasta 30 minutos. |
+| Un link, pero la Kindle está apagada o dormida | `I downloaded “Título” but couldn't send it to your Kindle (…). I'll keep it and retry until the Kindle is awake and on the Wi-Fi.` |
 | (más tarde) un pedido en cola llega a destino | `Delivered “Título” to your Kindle.` |
-| (más tarde) pasan 30 minutos sin éxito | Que lo abandonó, con el último error. Volvé a compartir el link para intentarlo otra vez. |
+| (más tarde) pasan 30 minutos sin éxito (la descarga no se completó) | Que lo abandonó, con el último error. Volvé a compartir el link para intentarlo otra vez. |
+| (más tarde) pasan 30 minutos y la Kindle sigue sin responder (fic ya descargado) | Una sola vez: `I still can't reach your Kindle, so “Título” hasn't been sent yet. Please check that it's on, awake and on the Wi-Fi. I'll try again in about 30 minutes and keep trying until it gets there.` Los intentos fallidos siguientes son silenciosos. |
 | (más tarde) pasan 30 minutos y AO3 sigue respondiendo `429` | Que FanFicFare tiene problemas con AO3; guardó el pedido y lo va a volver a intentar en unas 2 horas, durante hasta 24 horas. |
 | Un link mientras hay un pedido esperando por el `429` de AO3 | Lo guarda sin descargarlo (no toca AO3) y te dice cuándo lo va a intentar. |
 | (más tarde) pasan 24 horas y AO3 sigue respondiendo `429` | Que lo abandonó porque AO3 siguió limitando a FanFicFare, con el último error. |
@@ -215,7 +217,7 @@ Cada fallo se clasifica como **transitorio** o **permanente**:
 Un pedido en cola recuerda su **etapa**. Si falló la descarga, el reintento vuelve a descargar; si solo falló la copia a la Kindle, el EPUB ya está en el spool y el reintento solo corre `scp`: no se vuelve a pedir nada a AO3.
 
 - **Backoff:** los reintentos se hacen con 1, 2, 4, 8 y 15 minutos de separación (acumulado: 1, 3, 7, 15, 30).
-- **Abandono:** 30 minutos después de encolarse por primera vez, el pedido se abandona y su EPUB se borra del spool — salvo cuando AO3 sigue limitando pedidos (`429`), ver [más abajo](#cuando-ao3-sigue-limitando-pedidos-429).
+- **Abandono:** 30 minutos después de encolarse por primera vez, un pedido que no llegó a descargarse se abandona — salvo cuando AO3 sigue limitando pedidos (`429`), ver [más abajo](#cuando-ao3-sigue-limitando-pedidos-429). Un fic ya descargado nunca se abandona, ver [Cuando la Kindle no responde](#cuando-la-kindle-no-responde).
 - **Avisos:** un mensaje al encolarse, uno al entregarse (con el título) y uno al abandonarse (con el último error). Los intentos fallidos intermedios no generan avisos.
 - **Persistencia:** la cola vive en `~/.bookcarrier/queue.json` (escrita de forma atómica) y los EPUB en `~/.bookcarrier/spool/`. Después de un reinicio, el demonio restaura la cola, reprograma los reintentos y borra del spool los archivos que ningún pedido en cola referencia. Si el archivo de la cola no se puede leer, se conserva aparte como `queue.json.corrupt-<timestamp>`, el demonio arranca con la cola vacía y te avisa.
 - **Sin trabajo en reposo:** con la cola vacía no hay ningún timer; si no, un único timer apunta al próximo reintento pendiente.
@@ -230,9 +232,17 @@ AO3 puede responder `429 Too Many Requests` durante horas. Un pedido cuya ventan
 - Recibís un mensaje diciendo que FanFicFare tiene problemas con AO3 y cuándo lo va a volver a intentar. Los reintentos diferidos fallidos son silenciosos; una entrega se avisa como siempre.
 - Se abandona (y te avisa, con el último error) cuando su próximo reintento caería más de **24 horas** después de haberse encolado por primera vez.
 - Mientras haya algún pedido diferido, se considera que AO3 está **en enfriamiento**: un link nuevo no se descarga, se guarda como diferido y se intenta junto con el pedido diferido más próximo. Así no se alarga el límite. Del mismo modo, si un reintento diferido recibe otro `429`, los demás pedidos diferidos que vencían en ese momento esperan otras 2 horas sin tocar AO3.
-- Solo se difieren los fallos por límite de pedidos. Cualquier otro fallo (`403`/`5xx` de AO3, un timeout, la Kindle dormida) se sigue abandonando a los 30 minutos. Un pedido diferido que se descarga pero después no llega a la Kindle mantiene la frecuencia de 2 horas.
+- Solo se difieren los fallos por límite de pedidos. Cualquier otro fallo de descarga (`403`/`5xx` de AO3, un timeout) se sigue abandonando a los 30 minutos. Un pedido diferido que se descarga pero después no llega a la Kindle mantiene la frecuencia de 2 horas y ya no se abandona a las 24 horas.
 
 Los dos límites se configuran (`deferredRetryMs`, `deferredGiveUpAfterMs`).
+
+### Cuando la Kindle no responde
+
+Cuando un fic ya se descargó (su EPUB está en el spool) y solo la Kindle no responde, el pedido **nunca se abandona**:
+
+- Recorre la escalera normal (1, 2, 4, 8 y 15 minutos; acumulado 30) y después se reintenta **cada 30 minutos** (`kindleRetryMs`), sin límite, hasta que se entregue. Solo corre `scp`: no se vuelve a pedir nada a AO3.
+- Cuando entra en la frecuencia de 30 minutos recibís **un** mensaje: `I still can't reach your Kindle, so “Título” hasn't been sent yet. Please check that it's on, awake and on the Wi-Fi. I'll try again in about 30 minutes and keep trying until it gets there.` Los intentos fallidos siguientes son silenciosos; la entrega se avisa como siempre.
+- `/drop` solo deja de seguir y no toca la cola, así que no hay forma manual de sacar un pedido que está esperando; sale de la cola cuando se entrega.
 
 ## Cómo funciona
 
@@ -345,7 +355,8 @@ El proyecto se construye primero con especificaciones. Cada feature tiene su car
 
 ## Limitaciones conocidas
 
-- Los reintentos terminan 30 minutos después del primer fallo: si la Kindle queda apagada más tiempo, el pedido se abandona y hay que volver a compartir el link (un toque desde el celular). La ventana se configura (`giveUpAfterMs`). Solo el límite `429` de AO3 tiene el diferimiento más largo, de 24 horas.
+- Un pedido que no llegó a descargarse deja de reintentarse 30 minutos después del primer fallo y se abandona; hay que volver a compartir el link (un toque desde el celular). La ventana se configura (`giveUpAfterMs`). Solo el límite `429` de AO3 tiene el diferimiento más largo, de 24 horas.
+- Un fic ya descargado que no llega a la Kindle nunca se abandona: se reintenta cada 30 minutos (`kindleRetryMs`) sin límite, y no hay forma manual de sacarlo de la cola (`/drop` no la toca); sale solo cuando se entrega.
 - Un pedido que todavía está en su primer intento cuando el demonio se detiene se pierde; solo los pedidos que ya están en la cola sobreviven a un reinicio.
 - Los títulos con acentos los pierden en el nombre del archivo y en el mensaje de confirmación (`Corazón` → `Coraz_n`), porque FanFicFare sanitiza los nombres de archivo.
 - Solo se soportan works individuales de AO3 (no series ni colecciones).
