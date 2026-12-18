@@ -369,22 +369,21 @@ describe("rate-limit deferral (S1–S4)", () => {
     expect(outcome.item.deferred).toBeUndefined();
   });
 
-  it("a deferred item retries every 2 h, silently, and gives up when the next attempt would pass 24 h (S4)", async () => {
-    const { queue, setNow } = setup({ now: 0 });
+  it("a deferred item retries every 2 h, silently, and never gives up (S4)", async () => {
+    const { queue, setNow, writes } = setup({ now: 0 });
     await exhaustLadder(queue, setNow);
     await queue.recordFailure("id-1", "429", { rateLimited: true });
     const times: number[] = [queue.items()[0]!.nextAttemptAt];
-    for (;;) {
+    // Well past the old 24 h limit: three days of 2-hourly failures.
+    for (let i = 0; i < 36; i++) {
       setNow(times.at(-1)!);
       const outcome = await queue.recordFailure("id-1", "429", { rateLimited: true });
-      expect(outcome.deferred).toBe(false);
-      if (outcome.giveUp) break;
+      expect(outcome).toMatchObject({ giveUp: false, deferred: false, waitingForKindle: false });
       times.push(outcome.item.nextAttemptAt);
     }
-    // 2:30, 4:30, ... 22:30 — the next one (24:30) would be past the 24 h limit.
-    expect(times).toEqual(Array.from({ length: 11 }, (_, i) => 30 * MIN + (2 * i + 2) * HOUR));
-    expect(times.at(-1)).toBe(22 * HOUR + 30 * MIN);
-    expect(queue.items()).toEqual([]);
+    expect(times).toEqual(Array.from({ length: 37 }, (_, i) => 30 * MIN + (2 * i + 2) * HOUR));
+    expect(queue.items()).toEqual([expect.objectContaining({ id: "id-1", deferred: true, attempts: 41 })]);
+    expect(writes.at(-1)?.items).toEqual(queue.items());
   });
 
   it("a deferred item that fails for another transient reason keeps the deferred cadence", async () => {
@@ -400,7 +399,7 @@ describe("rate-limit deferral (S1–S4)", () => {
     });
   });
 
-  it("uses the configured deferral delay and limit", async () => {
+  it("uses the configured deferral delay", async () => {
     let now = 0;
     const { store } = memoryStore();
     const queue = createQueue({
@@ -411,7 +410,6 @@ describe("rate-limit deferral (S1–S4)", () => {
       backoffMs: [MIN],
       giveUpAfterMs: MIN,
       deferredRetryMs: HOUR,
-      deferredGiveUpAfterMs: 3 * HOUR,
     });
     await queue.enqueue({ url: "u", stage: "download", error: "429" });
     now = MIN;
@@ -424,18 +422,23 @@ describe("rate-limit deferral (S1–S4)", () => {
       giveUp: false,
       item: { nextAttemptAt: MIN + 2 * HOUR },
     });
-    now = MIN + 2 * HOUR;
-    expect(await queue.recordFailure("id-1", "429")).toMatchObject({ giveUp: true });
+    now = MIN + 30 * HOUR;
+    expect(await queue.recordFailure("id-1", "429")).toMatchObject({
+      giveUp: false,
+      item: { nextAttemptAt: MIN + 31 * HOUR },
+    });
   });
 
-  it("a rate-limited ladder end whose deferral would already pass the limit gives up", async () => {
+  it("a rate-limited ladder end long after the first enqueue is still deferred, not given up", async () => {
     const { queue, setNow } = setup({ now: 0 });
     await queue.enqueue({ url: "u", stage: "download", error: "429" });
     setNow(23 * HOUR); // e.g. the daemon was down for most of a day
     expect(await queue.recordFailure("id-1", "429", { rateLimited: true })).toMatchObject({
-      giveUp: true,
-      deferred: false,
+      giveUp: false,
+      deferred: true,
+      item: { deferred: true, nextAttemptAt: 25 * HOUR },
     });
+    expect(queue.items()).toHaveLength(1);
   });
 
   it("an upload persisted with deferred: true (older file) ignores the cooldown and loses the flag on its next failure (T5a)", async () => {

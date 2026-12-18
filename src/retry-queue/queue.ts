@@ -15,9 +15,6 @@ const HOUR = 60 * MINUTE;
 /** Rate-limit deferral: a deferred item is retried this long after each failure (S3): 2 hours. */
 export const DEFAULT_DEFERRED_RETRY_MS = 2 * HOUR;
 
-/** Rate-limit deferral: no deferred attempt is scheduled past this, from the first enqueue (S4). */
-export const DEFAULT_DEFERRED_GIVE_UP_AFTER_MS = 24 * HOUR;
-
 /** Kindle wait: an upload-stage item past the ladder is retried this often, with no limit (S2). */
 export const DEFAULT_KINDLE_RETRY_MS = 30 * MINUTE;
 
@@ -108,7 +105,6 @@ export type QueueOptions = {
   backoffMs?: readonly number[];
   giveUpAfterMs?: number;
   deferredRetryMs?: number;
-  deferredGiveUpAfterMs?: number;
   kindleRetryMs?: number;
   /** Called after every change, once it is persisted: the scheduler re-arms its timer here. */
   onChange?: () => void;
@@ -129,7 +125,6 @@ export function createQueue(options: QueueOptions): Queue {
     backoffMs = DEFAULT_BACKOFF_MS,
     giveUpAfterMs = DEFAULT_GIVE_UP_AFTER_MS,
     deferredRetryMs = DEFAULT_DEFERRED_RETRY_MS,
-    deferredGiveUpAfterMs = DEFAULT_DEFERRED_GIVE_UP_AFTER_MS,
     kindleRetryMs = DEFAULT_KINDLE_RETRY_MS,
     onChange = () => {},
     now = Date.now,
@@ -204,7 +199,6 @@ export function createQueue(options: QueueOptions): Queue {
       const current = find(id);
       const attempts = current.attempts + 1;
       const deferredAttempt = at + deferredRetryMs;
-      const deferralFits = deferredAttempt - current.firstQueuedAt <= deferredGiveUpAfterMs;
 
       let nextAttemptAt: number;
       let giveUp: boolean;
@@ -212,16 +206,16 @@ export function createQueue(options: QueueOptions): Queue {
       let waitingForKindle = false;
       const inHand = current.stage === "upload";
       if (current.deferred === true && !inHand) {
-        // Already deferred: every transient failure waits the deferred delay, up to the limit (S4).
+        // Already deferred: every transient failure waits the deferred delay, with no limit (S4).
         nextAttemptAt = deferredAttempt;
-        giveUp = !deferralFits;
+        giveUp = false;
       } else if (current.waitingForKindle === true) {
         nextAttemptAt = at + kindleRetryMs;
         giveUp = false;
       } else {
         const delay = backoffFor(attempts, backoffMs);
         const exhausted = delay === undefined || shouldGiveUp(current, at, giveUpAfterMs);
-        if (exhausted && options.rateLimited === true && deferralFits) {
+        if (exhausted && options.rateLimited === true) {
           // The ladder ran out while AO3 still rate-limits: keep it for later (S1, S3).
           nextAttemptAt = deferredAttempt;
           giveUp = false;

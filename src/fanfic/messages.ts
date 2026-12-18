@@ -62,20 +62,19 @@ export const messages = {
     `I gave up on “${name}” after ${windowMinutes} minutes of retries. Last error: ${lastError}. ` +
     "Share the link again to try once more.",
   /** Rate-limit deferral, S1 + S5: the 30-minute window ran out while AO3 still answers 429. */
-  deferred: (name: string, retryInMs: number, limitHours: number) =>
+  deferred: (name: string, retryInMs: number) =>
     `${RATE_LIMIT_TROUBLE}so I saved “${name}” and will try again in about ${formatWait(retryInMs)}. ` +
-    `I'll keep trying for up to ${limitHours} hours from your first request and tell you how it goes.`,
+    KEEP_TRYING,
   /** Rate-limit deferral, S6: a new link during the cooldown, saved without touching AO3. */
-  deferredNew: (retryInMs: number, limitHours: number) =>
+  deferredNew: (retryInMs: number) =>
     `${RATE_LIMIT_TROUBLE}so I saved your request without downloading it and will try again in about ${formatWait(retryInMs)}. ` +
-    `I'll keep trying for up to ${limitHours} hours and tell you how it goes.`,
-  /** Rate-limit deferral, S4: a deferred request abandoned at the limit. */
-  gaveUpDeferred: (name: string, lastError: string, limitHours: number) =>
-    `I gave up on “${name}”: AO3 kept rate-limiting FanFicFare for ${limitHours} hours. Last error: ${lastError}. ` +
-    "Share the link again to try once more.",
+    KEEP_TRYING,
   /** Rate-limit deferral, S6: the `lastError` stored for a link deferred during the cooldown. */
   rateLimitedReason: "not tried: AO3 was rate-limiting FanFicFare (429 Too Many Requests)",
 } as const;
+
+/** Rate-limit deferral, S4: a deferred request is never abandoned, so the owner never re-shares it. */
+const KEEP_TRYING = "I'll keep trying until it works and tell you how it goes, so you don't need to share the link again.";
 
 const RATE_LIMIT_TROUBLE =
   "FanFicFare is having trouble with AO3 right now (it keeps getting “429 Too Many Requests”), ";

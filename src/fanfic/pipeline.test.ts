@@ -33,7 +33,6 @@ const config: RequestConfig = {
   giveUpAfterMs: 30 * MIN,
   retryBackoffMinutes: [1, 2, 4, 8, 15],
   deferredRetryMs: 7_200_000,
-  deferredGiveUpAfterMs: 86_400_000,
 };
 
 const LINK = "https://archiveofourown.org/works/65164981";
@@ -96,7 +95,6 @@ function setup(overrides: Partial<PipelineDeps> = {}, opts: { initial?: QueueIte
     backoffMs: config.retryBackoffMinutes.map((m) => m * MIN),
     giveUpAfterMs: config.giveUpAfterMs,
     deferredRetryMs: config.deferredRetryMs,
-    deferredGiveUpAfterMs: config.deferredGiveUpAfterMs,
     now: opts.now ?? (() => 0),
   });
   const deps: PipelineDeps = {
@@ -688,7 +686,7 @@ const botConfig: ResolvedConfig = {
   giveUpAfterMs: 30 * MIN,
   retryBackoffMinutes: [1, 2, 4, 8, 15],
   deferredRetryMs: 7_200_000,
-  deferredGiveUpAfterMs: 86_400_000, kindleRetryMs: 1_800_000,
+  kindleRetryMs: 1_800_000,
   dailyCheckTime: "12:00",
   dailyCheckPauseMs: 0,
   dailyCheckStatePath: "/q/daily-check.json",
@@ -751,7 +749,7 @@ describe("rate-limit deferral (S1–S6)", () => {
       expect.objectContaining({ id: "q-1", deferred: true, nextAttemptAt: 30 * MIN + 2 * HOUR }),
     ]);
     expect(deps.spool.discard).not.toHaveBeenCalled();
-    expect(notices).toEqual([messages.deferred(LINK, 2 * HOUR, 24)]);
+    expect(notices).toEqual([messages.deferred(LINK, 2 * HOUR)]);
   });
 
   it("a failed deferred retry → silent, rescheduled 2 h later (S4, S5)", async () => {
@@ -767,16 +765,18 @@ describe("rate-limit deferral (S1–S6)", () => {
     ]);
   });
 
-  it("a deferred item past the 24 h limit → abandoned, spool cleaned, owner told the last error (S4)", async () => {
+  it("a deferred item past 24 h → still kept and rescheduled, silently, spool untouched (S4)", async () => {
     const item = downloadItem({ attempts: 15, nextAttemptAt: 22 * HOUR + 30 * MIN, deferred: true });
     const { pipeline, notify, notices, queue, deps } = setup(
       { download: vi.fn().mockRejectedValue(TRANSIENT_DOWNLOAD) },
       { initial: [item], now: () => 22 * HOUR + 30 * MIN },
     );
     await pipeline.processDue([item], notify);
-    expect(queue.items()).toEqual([]);
-    expect(deps.spool.discard).toHaveBeenCalledWith("q-1");
-    expect(notices).toEqual([messages.gaveUpDeferred(LINK, TRANSIENT_DOWNLOAD.message, 24)]);
+    expect(queue.items()).toEqual([
+      expect.objectContaining({ deferred: true, attempts: 16, nextAttemptAt: 24 * HOUR + 30 * MIN }),
+    ]);
+    expect(deps.spool.discard).not.toHaveBeenCalled();
+    expect(notices).toEqual([]);
   });
 
   it("a deferred item that downloads → delivered and the owner gets the title (S5)", async () => {
@@ -804,7 +804,7 @@ describe("rate-limit deferral (S1–S6)", () => {
     await handle(LINK);
     expect(deps.download).not.toHaveBeenCalled();
     expect(deps.spool.prepare).not.toHaveBeenCalled();
-    expect(replies).toEqual([messages.deferredNew(90 * MIN, 24)]);
+    expect(replies).toEqual([messages.deferredNew(90 * MIN)]);
     expect(queue.items()).toEqual([
       waiting,
       {
@@ -912,28 +912,25 @@ describe("rate-limit deferral (S1–S6)", () => {
 });
 
 describe("deferral messages (S5, S6)", () => {
-  it("say FanFicFare is having trouble, when it will be retried and for how long", () => {
-    expect(messages.deferred("Title", 2 * HOUR, 24)).toBe(
+  it("say FanFicFare is having trouble, when it will be retried, and that it keeps trying with no limit", () => {
+    expect(messages.deferred("Title", 2 * HOUR)).toBe(
       "FanFicFare is having trouble with AO3 right now (it keeps getting “429 Too Many Requests”), " +
         "so I saved “Title” and will try again in about 2 hours. " +
-        "I'll keep trying for up to 24 hours from your first request and tell you how it goes.",
+        "I'll keep trying until it works and tell you how it goes, so you don't need to share the link again.",
     );
-    expect(messages.deferredNew(90 * MIN, 24)).toBe(
+    expect(messages.deferredNew(90 * MIN)).toBe(
       "FanFicFare is having trouble with AO3 right now (it keeps getting “429 Too Many Requests”), " +
         "so I saved your request without downloading it and will try again in about 90 minutes. " +
-        "I'll keep trying for up to 24 hours and tell you how it goes.",
+        "I'll keep trying until it works and tell you how it goes, so you don't need to share the link again.",
     );
-    expect(messages.gaveUpDeferred("Title", "HTTP Error 429", 24)).toBe(
-      "I gave up on “Title”: AO3 kept rate-limiting FanFicFare for 24 hours. Last error: HTTP Error 429. " +
-        "Share the link again to try once more.",
-    );
+    expect("gaveUpDeferred" in messages).toBe(false);
   });
 
   it("round the wait: minutes up to 90, hours past that, never 0", () => {
-    expect(messages.deferredNew(30_000, 24)).toContain("in about 1 minute.");
-    expect(messages.deferredNew(45 * MIN, 24)).toContain("in about 45 minutes.");
-    expect(messages.deferredNew(119 * MIN, 24)).toContain("in about 2 hours.");
-    expect(messages.deferredNew(5 * HOUR, 24)).toContain("in about 5 hours.");
+    expect(messages.deferredNew(30_000)).toContain("in about 1 minute.");
+    expect(messages.deferredNew(45 * MIN)).toContain("in about 45 minutes.");
+    expect(messages.deferredNew(119 * MIN)).toContain("in about 2 hours.");
+    expect(messages.deferredNew(5 * HOUR)).toContain("in about 5 hours.");
   });
 });
 
@@ -1718,7 +1715,7 @@ describe("update hooks and the replaced file (feature 6, T12: R5.8, R6.8, R6.10)
       expect(events.at(-1)).toBe("hook gaveUp");
     });
 
-    it("a deferred item that gives up at the 24 h limit calls gaveUp", async () => {
+    it("a deferred item past 24 h is kept, so gaveUp is not called", async () => {
       const item = upd({
         stage: "download",
         attempts: 15,
@@ -1726,13 +1723,14 @@ describe("update hooks and the replaced file (feature 6, T12: R5.8, R6.8, R6.10)
         deferred: true,
       });
       delete item.epubPath;
-      const { pipeline, notify, notices, gaveUp } = hookSetup(
+      const { pipeline, notify, notices, gaveUp, queue } = hookSetup(
         { download: vi.fn().mockRejectedValue(TRANSIENT_DOWNLOAD) },
         { initial: [item], now: () => 22 * HOUR + 30 * MIN },
       );
       await pipeline.processDue([item], notify);
-      expect(notices).toEqual([messages.gaveUpDeferred("Title", TRANSIENT_DOWNLOAD.message, 24)]);
-      expect(gaveUp).toHaveBeenCalledExactlyOnceWith({ workId: "65164981", chapters: 14 });
+      expect(notices).toEqual([]);
+      expect(gaveUp).not.toHaveBeenCalled();
+      expect(queue.items()).toEqual([expect.objectContaining({ id: item.id, deferred: true })]);
     });
 
     it("a retry removed for a permanent failure calls gaveUp", async () => {
