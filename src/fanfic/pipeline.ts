@@ -38,7 +38,6 @@ export type RequestConfig = Pick<
   | "giveUpAfterMs"
   | "retryBackoffMinutes"
   | "deferredRetryMs"
-  | "deferredGiveUpAfterMs"
 >;
 
 /** Everything the pipeline touches outside itself, injectable so tests need no subprocess or disk. */
@@ -227,7 +226,7 @@ function errorText(err: unknown): string {
  *
  * Rate-limit deferral: when the window runs out while AO3 still answers 429, the item is kept as
  * deferred (spool and all), the owner is told once, and it is retried every `deferredRetryMs`
- * until `deferredGiveUpAfterMs` after its first enqueue. While any item is deferred, a new link is
+ * with no limit, so the owner never has to share the link again. While any item is deferred, a new link is
  * deferred straight away (to the earliest deferred attempt) instead of hitting AO3 again.
  *
  * All download/upload work, from requests and retries alike, runs one at a time through a single
@@ -237,7 +236,6 @@ function errorText(err: unknown): string {
 export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipeline {
   const { logger, spool, queue } = deps;
   const windowMinutes = Math.round(config.giveUpAfterMs / 60_000);
-  const deferredLimitHours = Math.round(config.deferredGiveUpAfterMs / 3_600_000);
   const now = deps.now ?? Date.now;
   const fetchMeta = deps.fetchMeta ?? defaultFetchFicMeta;
   const removeFromKindle = deps.removeFromKindle ?? defaultRemoveFromKindle;
@@ -583,7 +581,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
           deferredUntil: cooldownUntil,
         });
         logger.info("deferred during the AO3 cooldown", { workId: link.workId, id, cooldownUntil });
-        await say(messages.deferredNew(cooldownUntil - now(), deferredLimitHours));
+        await say(messages.deferredNew(cooldownUntil - now()));
         return;
       } catch (err) {
         logger.error("could not defer during the cooldown; trying now", { workId: link.workId, error: err });
@@ -744,7 +742,7 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
       });
       await safely(
         notify,
-        messages.deferred(name, outcome.item.nextAttemptAt - now(), deferredLimitHours),
+        messages.deferred(name, outcome.item.nextAttemptAt - now()),
       );
       return;
     }
@@ -757,12 +755,8 @@ export function createPipeline(config: RequestConfig, deps: PipelineDeps): Pipel
     if (!outcome.giveUp) return;
     logger.warn("gave up", { id: current.id, lastError: outcome.item.lastError });
     await discard(current.id);
-    await safely(
-      notify,
-      outcome.item.deferred === true
-        ? messages.gaveUpDeferred(name, outcome.item.lastError, deferredLimitHours)
-        : messages.gaveUp(name, outcome.item.lastError, windowMinutes),
-    );
+    // A deferred (429) download never gets here: it is retried with no limit (rate-limit deferral, S4).
+    await safely(notify, messages.gaveUp(name, outcome.item.lastError, windowMinutes));
     gaveUpHook(current);
   };
 

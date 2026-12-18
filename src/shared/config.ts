@@ -37,8 +37,6 @@ export type Config = {
   retryBackoffMinutes?: number[];
   /** Rate-limit deferral: wait between retries once AO3's 429 outlasted the window above. */
   deferredRetryMs?: number;
-  /** Rate-limit deferral: abandon a deferred request this long after it was first enqueued. */
-  deferredGiveUpAfterMs?: number;
   /** Kindle wait: once the ladder ran out on a book in hand, retry this often, with no limit. */
   kindleRetryMs?: number;
 
@@ -77,7 +75,6 @@ export const CONFIG_DEFAULTS = {
   giveUpAfterMs: 1_800_000,
   retryBackoffMinutes: [1, 2, 4, 8, 15],
   deferredRetryMs: 7_200_000,
-  deferredGiveUpAfterMs: 86_400_000,
   kindleRetryMs: 1_800_000,
   dailyCheckTime: "12:00",
   dailyCheckPauseMs: 60_000,
@@ -106,7 +103,6 @@ type OptionalKey =
   | "giveUpAfterMs"
   | "retryBackoffMinutes"
   | "deferredRetryMs"
-  | "deferredGiveUpAfterMs"
   | "kindleRetryMs"
   | "dailyCheckTime"
   | "dailyCheckPauseMs"
@@ -340,12 +336,6 @@ export function parseConfig(raw: unknown): ResolvedConfig {
     CONFIG_DEFAULTS.deferredRetryMs,
     problems,
   );
-  const deferredGiveUpAfterMs = optionalPositiveInt(
-    raw,
-    "deferredGiveUpAfterMs",
-    CONFIG_DEFAULTS.deferredGiveUpAfterMs,
-    problems,
-  );
   const kindleRetryMs = optionalPositiveInt(
     raw,
     "kindleRetryMs",
@@ -387,7 +377,6 @@ export function parseConfig(raw: unknown): ResolvedConfig {
     giveUpAfterMs,
     retryBackoffMinutes,
     deferredRetryMs,
-    deferredGiveUpAfterMs,
     kindleRetryMs,
     dailyCheckTime,
     dailyCheckPauseMs,

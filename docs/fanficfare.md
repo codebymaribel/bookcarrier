@@ -112,7 +112,7 @@ AO3 answers `429 Too Many Requests` when it is hit too often, and FanFicFare the
 What changes for a rate-limited download (feature 2, R8; `src/retry-queue/queue.ts`):
 
 - When the 30-minute window (`giveUpAfterMs`) runs out and the last failure is still a rate limit, the item is **deferred** instead of abandoned. It keeps its spool and is retried every `deferredRetryMs` (default 2 h, `7200000`).
-- It is abandoned when its next attempt would land later than `deferredGiveUpAfterMs` (default 24 h, `86400000`) after it was first enqueued.
+- It is never abandoned: it keeps being retried every `deferredRetryMs` until it goes through, so the owner never has to share the link again. (`deferredGiveUpAfterMs` is gone; an older config that sets it still loads and the field is ignored.)
 - While any request is deferred, a **new link is not downloaded**: it is enqueued as deferred, without a download, and tried with the earliest deferred item. When a deferred retry gets another 429, the other deferred downloads due at that moment wait another delay without touching AO3.
 - Any other failure (timeout, 403/5xx, Kindle asleep) is still abandoned at 30 minutes.
 

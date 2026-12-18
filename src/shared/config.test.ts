@@ -122,24 +122,25 @@ describe("loadConfig", () => {
     expect(config.retryBackoffMinutes).toEqual([1, 2, 4, 8, 15]);
   });
 
-  it("the rate-limit deferral defaults: retry every 2 h, give up 24 h after the first enqueue (S3, S4)", async () => {
+  it("the rate-limit deferral default: retry every 2 h, with no give-up limit (S3, S4)", async () => {
     const config = await loadConfig(await writeConfig(valid));
     expect(config.deferredRetryMs).toBe(7_200_000);
-    expect(config.deferredGiveUpAfterMs).toBe(86_400_000);
+    expect("deferredGiveUpAfterMs" in config).toBe(false);
   });
 
-  it("accepts rate-limit deferral overrides and rejects non-positive ones", async () => {
-    const config = await loadConfig(
-      await writeConfig({ ...valid, deferredRetryMs: 3_600_000, deferredGiveUpAfterMs: 43_200_000 }),
-    );
+  it("accepts a rate-limit deferral override and rejects a non-positive one", async () => {
+    const config = await loadConfig(await writeConfig({ ...valid, deferredRetryMs: 3_600_000 }));
     expect(config.deferredRetryMs).toBe(3_600_000);
-    expect(config.deferredGiveUpAfterMs).toBe(43_200_000);
-    const problems = await problemsOf(
-      loadConfig(await writeConfig({ ...valid, deferredRetryMs: 0, deferredGiveUpAfterMs: "x" })),
-    );
-    expect(problems).toHaveLength(2);
+    const problems = await problemsOf(loadConfig(await writeConfig({ ...valid, deferredRetryMs: 0 })));
+    expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/"deferredRetryMs"/);
-    expect(problems[1]).toMatch(/"deferredGiveUpAfterMs"/);
+  });
+
+  it("an older config that still sets deferredGiveUpAfterMs loads, and the field is ignored", async () => {
+    const config = await loadConfig(await writeConfig({ ...valid, deferredGiveUpAfterMs: 43_200_000 }));
+    expect(config.deferredRetryMs).toBe(7_200_000);
+    expect(config.configWarnings).toEqual([]);
+    expect("deferredGiveUpAfterMs" in config).toBe(false);
   });
 
   it("kindleRetryMs defaults to 30 min, accepts an override and rejects a non-positive one (kindle-wait-queue S2)", async () => {

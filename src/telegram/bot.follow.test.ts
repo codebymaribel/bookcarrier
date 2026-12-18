@@ -79,7 +79,7 @@ const botConfig: ResolvedConfig = {
   giveUpAfterMs: 30 * MIN,
   retryBackoffMinutes: [1, 2, 4, 8, 15],
   deferredRetryMs: 7_200_000,
-  deferredGiveUpAfterMs: 86_400_000, kindleRetryMs: 1_800_000,
+  kindleRetryMs: 1_800_000,
   dailyCheckTime: "12:00",
   dailyCheckPauseMs: 0,
   dailyCheckStatePath: "/q/daily-check.json",
