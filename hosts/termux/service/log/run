@@ -1,0 +1,5 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# runit log service: svlogd keeps the daemon's output, with its default rotation.
+LOG_DIR="${PREFIX:-/data/data/com.termux/files/usr}/var/log/sv/bookcarrier"
+mkdir -p "$LOG_DIR" || exit 1
+exec svlogd -tt "$LOG_DIR"

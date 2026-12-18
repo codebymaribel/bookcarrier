@@ -1,0 +1,11 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# runit finish script: called as `finish <exit code> <signal>` (R2.2, R2.3).
+# Exit 0 is a stop the daemon was asked for (SIGTERM/SIGINT). runit already keeps a service down
+# after `sv down` (bookcarrierctl stop), and relaunches it after `sv restart`, so nothing is done
+# here: calling `sv down .` would cancel every restart, including the one at the end of a deploy.
+# Anything else (including -1, killed by a signal): wait, then runsv relaunches it.
+SLEEP="${BOOKCARRIER_SLEEP:-sleep}"
+if [ "${1:-}" = "0" ]; then
+  exit 0
+fi
+exec "$SLEEP" 10
