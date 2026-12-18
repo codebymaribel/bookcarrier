@@ -98,7 +98,7 @@ The order: the macOS move first (it frees `bin/` and `test/` and sets up `hosts/
 - [x] `box deploy` ends without "Could not restart" (sv waits 7 s by default for the daemon to stop; if it times out, note how long the stop takes).
 - [x] Run `box status` and `bookcarrierctl` over SSH: confirm `#!/usr/bin/env bash` works in an SSH session (termux-exec).
 - [x] `/status` and `/list` times match the box's clock in your time zone, not UTC. Under runit the daemon may not inherit Termux's `TZ`; if it shows UTC, report it (follow-up: export `TZ` in `service/run`).
-- [ ] 48 h without intervention: links answered and delivered, the daily check at its UTC time, no restarts other than the forced ones (`box logs`) (criterion 10).
+- [x] 48 h without intervention: links answered and delivered, the daily check at its UTC time, no restarts other than the forced ones (`box logs`) (criterion 10).
 
 ## Coverage: acceptance criterion → task
 

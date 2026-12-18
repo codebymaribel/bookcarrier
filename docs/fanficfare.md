@@ -103,7 +103,7 @@ Built-in AO3 defaults that matter for Bookcarrier (`[archiveofourown.org]` in Fa
 
 ## launchd and the `PATH`
 
-launchd gives its jobs almost no `PATH`. The LaunchAgent template (`launchd/com.codebymaribel.bookcarrier.plist`) sets `EnvironmentVariables.PATH` to include Homebrew's prefix. Without it, `fanficfare` is not found and every download fails with `DownloadLaunchError`. The startup check in `src/app/binaries.ts` logs this case.
+launchd gives its jobs almost no `PATH`. The LaunchAgent template (`hosts/macos/launchd/com.codebymaribel.bookcarrier.plist`) sets `EnvironmentVariables.PATH` to include Homebrew's prefix. Without it, `fanficfare` is not found and every download fails with `DownloadLaunchError`. The startup check in `src/app/binaries.ts` logs this case.
 
 ## AO3 rate limiting (429)
 
